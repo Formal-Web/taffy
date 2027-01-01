@@ -231,6 +231,45 @@ layout wave scheduler:
   the arena as prepared intrinsics or as a separate wave with its own
   constraints.
 
+### Integration performance test
+
+Per-subject kernel benchmarks answer how fast one stage runs on prepared
+inputs. The integration performance test answers whether the combined pipeline
+keeps that speed on realistic layout work:
+
+- Run the actual wave scheduler over the shared arena with kernels from at
+  least two algorithms/stages, driven by a captured layout pass or a captured
+  dependency graph from real Taffy trees (cold and incremental/damaged cases),
+  not by independently batched per-kernel inputs.
+- Respect real dependency levels: kernel inputs that need an earlier wave's
+  output must wait for it, and CPU-side seams (style resolution, text
+  measurement) must appear with their real transfer/handoff cost if they
+  remain outside the GPU arena.
+- Check final layout output against stock Taffy on the same corpus, in addition
+  to each kernel's own TLA+ and differential tests.
+- Report per-wave and total pipeline time, per-kernel compute time, dependency
+  or dispatch gaps, upload/readback cost, and the ratio against stock Taffy and
+  against the sum of the isolated kernel times. Run latency mode (one layout
+  pass) and throughput mode (many passes/documents batched) separately, and
+  report the tree shapes, line/unit counts and batch sizes that produced each
+  number.
+- Keep this test in the research lab on the same data shapes and job
+  descriptors planned for integration; the production engine adapter should
+  replace only the workload source and process boundary, not the scheduler or
+  buffer model.
+
+### Suggested sequence
+
+1. Finish the current subject's remaining GPU kernel work before starting the
+   next subject.
+2. Survey the next candidate algorithm for independent-unit count, work per
+   unit and dependency shape; pick one with a strong GPU batching fit.
+3. When the second GPU kernel lands, extract the shared GPU lab module and
+   reusable WGSL primitives, leaving subject-specific kernels and thresholds in
+   their own modules.
+4. Add the mixed two-subject wave experiment over the shared arena, then use
+   its measurements to decide the engine integration boundary with the user.
+
 ## Layout and tooling
 
 ```
