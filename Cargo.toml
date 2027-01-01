@@ -99,6 +99,10 @@ research-flex-gpu = ["research-flex-onepass", "dep:wgpu", "dep:pollster"]
 research-flex-base = ["flexbox", "std"]
 ## Enables the wgpu batch candidate for flex base-size research.
 research-flex-base-gpu = ["research-flex-base", "dep:wgpu", "dep:pollster"]
+## Enables the flex line-collection research harness and candidate solver.
+research-flex-lines = ["flexbox", "std"]
+## Enables the wgpu batch candidate for flex line-collection research.
+research-flex-lines-gpu = ["research-flex-lines", "dep:wgpu", "dep:pollster"]
 ## Enables the grid flexible-track research harness and candidate solver.
 research-grid-fr = ["grid", "std"]
 ## Enables the wgpu batch candidate for grid flexible-track research.
@@ -149,6 +153,11 @@ path = "research/flex-base/bench.rs"
 required-features = ["research-flex-base"]
 
 [[example]]
+name = "flex_lines_research_bench"
+path = "research/flex-lines/bench.rs"
+required-features = ["research-flex-lines"]
+
+[[example]]
 name = "grid_align_research_bench"
 path = "research/grid-align/bench.rs"
 required-features = ["research-grid-align"]
@@ -173,6 +182,7 @@ name = "mixed_wave_bench"
 path = "research/wave/bench.rs"
 required-features = [
     "research-flex-base-gpu",
+    "research-flex-lines-gpu",
     "research-grid-align-gpu",
     "research-flex-gpu",
     "research-grid-fr-gpu",

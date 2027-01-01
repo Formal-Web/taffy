@@ -1409,6 +1409,29 @@ fn collect_flex_lines<'a>(
     available_space: Size<AvailableSpace>,
     flex_items: &'a mut Vec<FlexItem>,
 ) -> Vec<FlexLine<'a>> {
+    #[cfg(feature = "research-flex-lines")]
+    {
+        if let Some(counts) = research_lines::solve_or_capture(constants, available_space, flex_items.as_slice()) {
+            let mut lines = new_vec_with_capacity(counts.len());
+            let mut rest = flex_items.as_mut_slice();
+            for count in counts {
+                let (line_items, remainder) = rest.split_at_mut(count);
+                lines.push(FlexLine { items: line_items, cross_size: 0.0, offset_cross: 0.0 });
+                rest = remainder;
+            }
+            debug_assert!(rest.is_empty());
+            return lines;
+        }
+    }
+    collect_flex_lines_stock(constants, available_space, flex_items)
+}
+
+#[inline]
+fn collect_flex_lines_stock<'a>(
+    constants: &AlgoConstants,
+    available_space: Size<AvailableSpace>,
+    flex_items: &'a mut Vec<FlexItem>,
+) -> Vec<FlexLine<'a>> {
     // Wrapping into multiple lines requires a definite main size. If the container's known main size
     // is derived from its own content (and is thus indefinite) then all items are collected into a
     // single flex line, matching how the container was sized under a min/max-content constraint.
@@ -3737,3 +3760,5 @@ impl AlgoConstants {
 pub mod research;
 #[cfg(feature = "research-flex-base")]
 pub mod research_base;
+#[cfg(feature = "research-flex-lines")]
+pub mod research_lines;

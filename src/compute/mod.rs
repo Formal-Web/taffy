@@ -58,6 +58,12 @@ pub use self::flexbox::research_base as flex_base_research;
 #[cfg(feature = "research-flex-base-gpu")]
 pub mod flex_base_research_gpu;
 
+#[cfg(feature = "research-flex-lines")]
+pub use self::flexbox::research_lines as flex_lines_research;
+
+#[cfg(feature = "research-flex-lines-gpu")]
+pub mod flex_lines_research_gpu;
+
 #[cfg(feature = "research-grid-align")]
 pub use self::grid::grid_align_research;
 
@@ -85,15 +91,18 @@ pub mod grid_stretch_research_gpu;
 #[cfg(all(
     feature = "research-flex-gpu",
     feature = "research-flex-base-gpu",
+    feature = "research-flex-lines-gpu",
     feature = "research-grid-fr-gpu",
     feature = "research-grid-maximise-gpu",
-    feature = "research-grid-stretch-gpu"
+    feature = "research-grid-stretch-gpu",
+    feature = "research-grid-align-gpu"
 ))]
 pub mod research_wave_gpu;
 
 #[cfg(any(
     feature = "research-flex-gpu",
     feature = "research-flex-base-gpu",
+    feature = "research-flex-lines-gpu",
     feature = "research-grid-fr-gpu",
     feature = "research-grid-maximise-gpu",
     feature = "research-grid-stretch-gpu",
