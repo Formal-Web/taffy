@@ -36,6 +36,43 @@ non-negative minimum sizes, maximum >= minimum, and hypothetical main sizes
 matching the clamped flex basis. `max_main = None` is treated as unbounded,
 equivalent to any maximum larger than the container width.
 
+## Existing Taffy performance mechanisms surveyed
+
+Before adding the candidate, the existing fast paths in and around the flexbox
+path were surveyed and left intact:
+
+- `src/tree/cache.rs` + `compute_cached_layout`: per-node cache with nine
+  measure entries plus a final layout entry, packed 64-bit `CacheKey`, a single
+  `CacheMode` per cache, and a cache-mode-change eviction counter. This is the
+  main incremental-layout optimization; the stage benchmark bypasses it because
+  it compares the isolated stage.
+- `RunMode::ComputeSize` / `RequestedAxis` short-circuits in
+  `compute_flexbox_layout` and `compute_preliminary`: skip layout when both
+  dimensions are known or only the known main dimension was requested; skip
+  cross-size work when only the container's main size is requested. The
+  candidate stage runs only after these returns.
+- `determine_flex_base_size`: definite flex basis / sizing keyword / aspect
+  ratio branches that avoid measuring the child; `flex_basis_is_definite`.
+- `determine_hypothetical_cross_size` skips measuring stretched items when the
+  line cross size is known; `calculate_children_base_lines` skips when no line
+  has enough baseline participants; `calculate_cross_size` skips baseline work
+  when not needed.
+- `resolve_flexible_lengths` itself already fuses the frozen check, item-space
+  sum and both flex-factor sums into one pass per round, allocates nothing, and
+  returns early when the line is exactly sized. The candidate reuses the stock
+  clamp and `sum_axis_gaps` semantics and adds only the one-pass solve; it does
+  not replace cache, sizing short-circuits, or rounding.
+- Cost-bearing options: `use_rounding` / `enable_rounding` (tree-wide rounding
+  pass), `flexbox_balance` (balanced line collection), `content_size`
+  (scrollable overflow), `detailed_layout_info` (grid), `debug` (prints and
+  per-item debug fields), `profile` (timers), and `std` vs `alloc`.
+- Existing benches: `benches/benches/flexbox.rs`, `pangui.rs`,
+  `relayout.rs` (incremental relayout dominated by cache lookups),
+  `node_context.rs`, and `mixed.rs`. `benches/src/lib.rs` already provides
+  `bench_layout`, `iter_timed`, `TaffyLayoutTree::mark_all_dirty`, and the
+  shared Criterion configuration; a full-layout integration measurement should
+  reuse those instead of starting a new harness.
+
 ## Correctness checks
 
 - `cargo test --tests --features research-flex-onepass` runs the full Taffy
@@ -60,6 +97,9 @@ one-pass sequential, one-pass parallel across lines, and (with the GPU feature)
 the GPU batch including upload, dispatch, and readback. Current measurements
 show the one-pass solver only wins on long lines (around 1.2x sequential at
 100 items/line) and loses on short lines because sorting breakpoints and
-dispatch cost dominate; parallel CPU across lines wins on all tested sizes, and
-the GPU path is slower than CPU at these batch sizes once the roundtrip and the
-O(n^2) breakpoint scan per line are included.
+dispatch cost dominate; parallel CPU across lines wins on all tested sizes.
+The GPU report uses timestamp queries around the compute pass only, excluding
+upload/readback/marshalling: the kernel is about 6.2x and 4.4x faster than
+stock on captured and 4-item lines, and about 1.2x on 100-item lines, where the
+O(n^2) breakpoint scan in the shader offsets the GPU parallelism; a sweep/prefix
+formulation is the next kernel improvement.

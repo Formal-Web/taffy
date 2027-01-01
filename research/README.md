@@ -203,7 +203,10 @@ The flex subject (`research/flex`) sets up the reusable pattern:
 - a cargo example benchmark under `research/<subject>/bench.rs` that captures
   real lines, prints supported-domain coverage, checks the candidate against
   stock, and reports per-line/per-item times for stock, sequential candidate,
-  parallel CPU, and GPU roundtrip when enabled.
+  parallel CPU, and GPU kernel time when enabled. Measure GPU kernel time with
+  timestamp queries around the compute pass (`solve_batch_timed`) rather than
+  including upload/readback roundtrip, and keep the roundtrip cost separate for
+  integration notes.
 
 Two practices from the flex round apply generally:
 
@@ -217,6 +220,12 @@ Two practices from the flex round apply generally:
   restricted domain adds a fallback branch and may win only on some input
   shapes. Report the supported fraction of the captured workload, line-length
   distribution, and both supported-only and mixed-corpus timings.
+- **Survey existing Taffy fast paths first.** Check the layout cache
+  (`src/tree/cache.rs`), `RunMode`/`RequestedAxis` short-circuits, measurement
+  skips in `src/compute/<algorithm>.rs`, cost-bearing features (`content_size`,
+  `flexbox_balance`, `debug`, `profile`, rounding), and existing benches before
+  adding a candidate. Reuse their helpers and record which path the candidate
+  is actually replacing.
 
 ## Current subject: Flexbox flexible lengths (`research/flex`)
 

@@ -170,6 +170,7 @@ pub struct GpuFlexSolver {
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
+    query_set: Option<wgpu::QuerySet>,
 }
 
 impl GpuFlexSolver {
@@ -183,9 +184,12 @@ impl GpuFlexSolver {
             apply_limit_buckets: false,
         }))
         .map_err(|error| format!("request_adapter failed: {error}"))?;
-        let (device, queue) = pollster::block_on(
-            adapter.request_device(&wgpu::DeviceDescriptor { label: Some("flex_research_gpu"), ..Default::default() }),
-        )
+        let has_timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("flex_research_gpu"),
+            required_features: if has_timestamps { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() },
+            ..Default::default()
+        }))
         .map_err(|error| format!("request_device failed: {error}"))?;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -216,11 +220,38 @@ impl GpuFlexSolver {
             cache: None,
         });
 
-        Ok(Self { device, queue, pipeline, bind_group_layout })
+        let query_set = if has_timestamps {
+            Some(device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("flex_research_gpu_timestamps"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            }))
+        } else {
+            None
+        };
+
+        Ok(Self { device, queue, pipeline, bind_group_layout, query_set })
     }
 
     /// Solve every supported line in `inputs`; unsupported lines return `None`.
     pub fn solve_batch(&self, inputs: &[FlexLineInput]) -> Vec<Option<Vec<FlexItemOutput>>> {
+        self.solve_batch_impl(inputs, false).0
+    }
+
+    /// Solve every supported line and report the GPU compute-pass time in nanoseconds.
+    ///
+    /// The timing excludes host marshalling, buffer creation, upload, and readback.
+    /// Returns `None` for the timing when timestamp queries are unavailable.
+    pub fn solve_batch_timed(&self, inputs: &[FlexLineInput]) -> (Vec<Option<Vec<FlexItemOutput>>>, Option<f64>) {
+        self.solve_batch_impl(inputs, true)
+    }
+
+    /// Shared implementation for [`Self::solve_batch`] and [`Self::solve_batch_timed`].
+    fn solve_batch_impl(
+        &self,
+        inputs: &[FlexLineInput],
+        measure_timestamps: bool,
+    ) -> (Vec<Option<Vec<FlexItemOutput>>>, Option<f64>) {
         let mut results: Vec<Option<Vec<FlexItemOutput>>> = vec![None; inputs.len()];
         let mut supported_indices = Vec::new();
         for (index, input) in inputs.iter().enumerate() {
@@ -229,8 +260,9 @@ impl GpuFlexSolver {
             }
         }
         if supported_indices.is_empty() {
-            return results;
+            return (results, None);
         }
+        let measure_timestamps = measure_timestamps && self.query_set.is_some();
 
         let mut item_data: Vec<f32> = Vec::new();
         let mut line_data: Vec<f32> = Vec::new();
@@ -295,9 +327,18 @@ impl GpuFlexSolver {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flex_research_gpu_encoder") });
         {
+            let timestamp_writes = if measure_timestamps {
+                self.query_set.as_ref().map(|query_set| wgpu::ComputePassTimestampWrites {
+                    query_set,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: Some(1),
+                })
+            } else {
+                None
+            };
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("flex_research_gpu_pass"),
-                timestamp_writes: None,
+                timestamp_writes,
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
@@ -310,11 +351,40 @@ impl GpuFlexSolver {
             mapped_at_creation: false,
         });
         encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, output_bytes_len as u64);
+
+        let timestamp_buffers = if measure_timestamps {
+            let resolve_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("flex_research_gpu_timestamp_resolve"),
+                size: 256,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            let readback_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("flex_research_gpu_timestamp_readback"),
+                size: 256,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            if let Some(query_set) = &self.query_set {
+                encoder.resolve_query_set(query_set, 0..2, &resolve_buffer, 0);
+                encoder.copy_buffer_to_buffer(&resolve_buffer, 0, &readback_buffer, 0, 16);
+            }
+            Some((resolve_buffer, readback_buffer))
+        } else {
+            None
+        };
         self.queue.submit([encoder.finish()]);
 
         let (sender, receiver) = std::sync::mpsc::channel();
         staging_buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
             let _ = sender.send(result);
+        });
+        let timestamp_receiver = timestamp_buffers.as_ref().map(|(_, readback_buffer)| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            readback_buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+            receiver
         });
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("device poll failed");
         receiver.recv().expect("map_async callback channel closed").expect("output buffer mapping failed");
@@ -323,6 +393,26 @@ impl GpuFlexSolver {
             bytes_to_f32s(&mapped_range)
         };
         staging_buffer.unmap();
+        let gpu_nanoseconds = timestamp_buffers.as_ref().and_then(|(_, readback_buffer)| {
+            let receiver = timestamp_receiver.as_ref()?;
+            receiver.recv().ok()?.ok()?;
+            let timestamps = {
+                let mapped_range = readback_buffer.slice(..16).get_mapped_range().expect("timestamp range available");
+                let mut bytes = [0u8; 16];
+                bytes.copy_from_slice(&mapped_range);
+                [
+                    u64::from_ne_bytes([
+                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                    ]),
+                    u64::from_ne_bytes([
+                        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+                    ]),
+                ]
+            };
+            readback_buffer.unmap();
+            let ticks = timestamps[1].wrapping_sub(timestamps[0]);
+            Some(ticks as f64 * f64::from(self.queue.get_timestamp_period()))
+        });
 
         for (supported_index, &input_index) in supported_indices.iter().enumerate() {
             let (start, count) = line_item_starts[supported_index];
@@ -336,7 +426,7 @@ impl GpuFlexSolver {
             }
             results[input_index] = Some(outputs);
         }
-        results
+        (results, gpu_nanoseconds)
     }
 
     fn create_storage_buffer(&self, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {

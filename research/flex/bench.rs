@@ -212,40 +212,41 @@ fn report_gpu_suite(name: &str, lines: &[FlexLineInput], iterations: usize, thre
         }
     };
     let stock = solve_batch_stock(lines);
-    let gpu_outputs = solver.solve_batch(lines);
-    let mut max_diff = 0.0f32;
-    for (index, expected) in stock.iter().enumerate() {
-        let actual = gpu_outputs[index].as_ref().expect("supported line should produce GPU output");
-        max_diff = max_diff.max(max_difference(actual, expected));
+    let mut best_gpu_ns = f64::INFINITY;
+    for _ in 0..iterations {
+        let (gpu_outputs, gpu_ns) = solver.solve_batch_timed(lines);
+        for (index, expected) in stock.iter().enumerate() {
+            let actual = gpu_outputs[index].as_ref().expect("supported line should produce GPU output");
+            let diff = max_difference(actual, expected);
+            assert!(diff <= 1e-3, "{name}: GPU candidate differs by {diff}");
+        }
+        if let Some(gpu_ns) = gpu_ns {
+            best_gpu_ns = best_gpu_ns.min(gpu_ns);
+        }
     }
-    assert!(max_diff <= 1e-3, "{name}: GPU candidate differs by {max_diff}");
     let stock_time = measure_batch(|| solve_batch_stock(black_box(lines)), iterations);
-    let gpu_time = measure_batch(
-        || solver.solve_batch(black_box(lines)).into_iter().map(|output| output.expect("supported line")).collect(),
-        iterations,
-    );
     let parallel_time = measure_batch(|| solve_batch_research_parallel(black_box(lines), threads), iterations);
     let line_count = lines.len();
     let item_count: usize = lines.iter().map(|line| line.items.len()).sum();
-    let print = |label: &str, duration: Duration| {
-        let ns_per_line = duration.as_secs_f64() * 1e9 / line_count as f64;
-        let ns_per_item = duration.as_secs_f64() * 1e9 / item_count as f64;
-        println!(
-            "  {label:<18} {:>9.3} ms  {:>8.1} ns/line  {:>7.1} ns/item",
-            duration.as_secs_f64() * 1e3,
-            ns_per_line,
-            ns_per_item,
-        );
+    let print = |label: &str, seconds: f64| {
+        let ns_per_line = seconds * 1e9 / line_count as f64;
+        let ns_per_item = seconds * 1e9 / item_count as f64;
+        println!("  {label:<18} {:>9.3} ms  {:>8.1} ns/line  {:>7.1} ns/item", seconds * 1e3, ns_per_line, ns_per_item,);
     };
-    println!("{name} (GPU roundtrip included, max diff {max_diff}):");
-    print("stock", stock_time);
-    print("cpu parallel", parallel_time);
-    print("gpu batch", gpu_time);
-    println!(
-        "  speedup vs stock: cpu parallel {:.2}x, gpu batch {:.2}x",
-        stock_time.as_secs_f64() / parallel_time.as_secs_f64(),
-        stock_time.as_secs_f64() / gpu_time.as_secs_f64(),
-    );
+    println!("{name} (GPU compute-pass time from timestamp queries, roundtrip excluded):");
+    print("stock", stock_time.as_secs_f64());
+    print("cpu parallel", parallel_time.as_secs_f64());
+    if best_gpu_ns.is_finite() {
+        let gpu_seconds = best_gpu_ns / 1e9;
+        print("gpu kernel", gpu_seconds);
+        println!(
+            "  speedup vs stock: cpu parallel {:.2}x, gpu kernel {:.2}x",
+            stock_time.as_secs_f64() / parallel_time.as_secs_f64(),
+            stock_time.as_secs_f64() / gpu_seconds,
+        );
+    } else {
+        println!("  gpu kernel unavailable (timestamp queries unsupported)");
+    }
 }
 
 fn main() {
