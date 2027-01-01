@@ -44,6 +44,8 @@ mod implicit_grid;
 mod lanes;
 mod placement;
 mod track_sizing;
+#[cfg(feature = "research-grid-align")]
+pub use alignment::research as grid_align_research;
 #[cfg(feature = "research-grid-fr")]
 pub use track_sizing::research as grid_fr_research;
 #[cfg(feature = "research-grid-maximise")]

@@ -111,10 +111,10 @@ auto-with-min-size and auto containers, giving 497 axes with 417 supported):
   Its measured crossover is around 96 tracks (workgroup/serial 1.09x at 64,
   0.80x at 96, 0.63x at 128, 0.44x at 200, 0.31x at 512), which sets the `Auto`
   threshold.
-- GPU roundtrip wall cost dominates small batches: on captured supported axes
-  serial wall is 154 ns/axis versus 10 ns/axis compute; on 4-track axes 83
-  versus 4.1 ns/axis; on 100-track axes 1,269 versus 129 ns/axis. An integrator
-  needs a shared arena wave to amortize packing, buffer setup and readback.
+- GPU compute times exclude data-layout conversion, upload, dispatch and
+  readback; those architecture-level costs are measured separately by the
+  benchmark's wall/transfer lines and the wave experiment, and are not part of
+  the compute comparison.
 - Within-axis CPU parallel with threads spawned per axis is a measured dead
   end: 52-93 us/axis versus 15 ns/axis (4 tracks) and 551 ns/axis (100 tracks)
   sequential because thread creation and barriers dominate. A persistent

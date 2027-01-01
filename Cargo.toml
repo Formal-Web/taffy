@@ -95,6 +95,10 @@ profile = ["std"]
 research-flex-onepass = ["flexbox", "std"]
 ## Enables the wgpu batch candidate for flexible-length research.
 research-flex-gpu = ["research-flex-onepass", "dep:wgpu", "dep:pollster"]
+## Enables the flex base-size research harness and definite fast-path candidate.
+research-flex-base = ["flexbox", "std"]
+## Enables the wgpu batch candidate for flex base-size research.
+research-flex-base-gpu = ["research-flex-base", "dep:wgpu", "dep:pollster"]
 ## Enables the grid flexible-track research harness and candidate solver.
 research-grid-fr = ["grid", "std"]
 ## Enables the wgpu batch candidate for grid flexible-track research.
@@ -103,6 +107,10 @@ research-grid-fr-gpu = ["research-grid-fr", "dep:wgpu", "dep:pollster"]
 research-grid-maximise = ["grid", "std"]
 ## Enables the wgpu batch candidate for grid maximize-tracks research.
 research-grid-maximise-gpu = ["research-grid-maximise", "dep:wgpu", "dep:pollster"]
+## Enables the CSS Grid track-alignment research harness and candidate solver.
+research-grid-align = ["grid", "std"]
+## Enables the wgpu batch candidate for CSS Grid track-alignment research.
+research-grid-align-gpu = ["research-grid-align", "dep:wgpu", "dep:pollster"]
 ## Enables the grid stretch-auto-tracks research harness and candidate solver.
 research-grid-stretch = ["grid", "std"]
 ## Enables the wgpu batch candidate for grid stretch-auto-tracks research.
@@ -136,6 +144,16 @@ path = "research/flex/bench.rs"
 required-features = ["research-flex-onepass"]
 
 [[example]]
+name = "flex_base_research_bench"
+path = "research/flex-base/bench.rs"
+required-features = ["research-flex-base"]
+
+[[example]]
+name = "grid_align_research_bench"
+path = "research/grid-align/bench.rs"
+required-features = ["research-grid-align"]
+
+[[example]]
 name = "grid_fr_research_bench"
 path = "research/grid-fr/bench.rs"
 required-features = ["research-grid-fr"]
@@ -154,6 +172,8 @@ required-features = ["research-grid-stretch"]
 name = "mixed_wave_bench"
 path = "research/wave/bench.rs"
 required-features = [
+    "research-flex-base-gpu",
+    "research-grid-align-gpu",
     "research-flex-gpu",
     "research-grid-fr-gpu",
     "research-grid-maximise-gpu",

@@ -1,7 +1,21 @@
-#![cfg(all(feature = "research-flex-gpu", feature = "research-grid-fr-gpu", feature = "research-grid-maximise-gpu"))]
+#![cfg(all(
+    feature = "research-flex-base-gpu",
+    feature = "research-grid-align-gpu",
+    feature = "research-flex-gpu",
+    feature = "research-grid-fr-gpu",
+    feature = "research-grid-maximise-gpu",
+    feature = "research-grid-stretch-gpu"
+))]
 
+use taffy::compute::flex_base_research::{
+    solve_container_stock as solve_flex_base_stock, start_capture as start_flex_base_capture,
+    stop_capture as stop_flex_base_capture,
+};
 use taffy::compute::flex_research::{
     solve_line_stock, start_capture as start_flex_capture, stop_capture as stop_flex_capture,
+};
+use taffy::compute::grid_align_research::{
+    solve_axis_stock as solve_align_stock, start_capture as start_align_capture, stop_capture as stop_align_capture,
 };
 use taffy::compute::grid_fr_research::{
     solve_axis_stock, start_capture as start_grid_capture, stop_capture as stop_grid_capture,
@@ -34,6 +48,8 @@ fn mixed_wave_matches_stock_on_captured_flex_and_grid_inputs() {
         }
     };
 
+    start_flex_base_capture();
+    start_align_capture();
     start_flex_capture();
     start_grid_capture();
     start_maximise_capture();
@@ -48,6 +64,7 @@ fn mixed_wave_matches_stock_on_captured_flex_and_grid_inputs() {
                     tree.new_leaf(Style {
                         flex_grow: 1.0 + index as f32,
                         flex_basis: length(20.0 + 10.0 * index as f32 + container as f32),
+                        min_size: Size { width: length(5.0), height: auto() },
                         max_size: Size { width: if index == 2 { length(150.0) } else { auto() }, height: auto() },
                         ..Default::default()
                     })
@@ -82,17 +99,30 @@ fn mixed_wave_matches_stock_on_captured_flex_and_grid_inputs() {
         tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
         trees.push(tree);
     }
+    let flex_base_inputs = stop_flex_base_capture();
+    let align_inputs = stop_align_capture();
     let flex_inputs = stop_flex_capture();
     let grid_inputs = stop_grid_capture();
     let maximise_inputs = stop_maximise_capture();
     let stretch_inputs = stop_stretch_capture();
+    assert!(!flex_base_inputs.is_empty(), "captured workload should include flex base containers");
+    assert!(!align_inputs.is_empty(), "captured workload should include track-alignment axes");
     assert!(!flex_inputs.is_empty(), "captured workload should include flex lines");
     assert!(!grid_inputs.is_empty(), "captured workload should include grid axes");
     assert!(!maximise_inputs.is_empty(), "captured workload should include maximize-tracks axes");
     assert!(!stretch_inputs.is_empty(), "captured workload should include stretch-auto-tracks axes");
 
-    let (flex_outputs, grid_outputs, maximise_outputs, stretch_outputs, timing) =
-        solver.solve_wave_with_stretch_timed(&flex_inputs, &grid_inputs, &maximise_inputs, &stretch_inputs);
+    let (flex_outputs, grid_outputs, maximise_outputs, stretch_outputs, flex_base_outputs, align_outputs, timing) =
+        solver.solve_wave_with_align_timed(
+            &flex_inputs,
+            &grid_inputs,
+            &maximise_inputs,
+            &stretch_inputs,
+            &flex_base_inputs,
+            &align_inputs,
+        );
+    assert_eq!(align_outputs.len(), align_inputs.len());
+    assert_eq!(flex_base_outputs.len(), flex_base_inputs.len());
     assert_eq!(flex_outputs.len(), flex_inputs.len());
     assert_eq!(grid_outputs.len(), grid_inputs.len());
     assert_eq!(maximise_outputs.len(), maximise_inputs.len());
@@ -125,7 +155,41 @@ fn mixed_wave_matches_stock_on_captured_flex_and_grid_inputs() {
             assert_close(actual, &expected, &format!("wave stretch axis {index}"));
         }
     }
+    for (index, (input, output)) in flex_base_inputs.iter().zip(flex_base_outputs.iter()).enumerate() {
+        if let Some(actual) = output {
+            let expected = solve_flex_base_stock(input);
+            assert_eq!(actual.len(), expected.len());
+            for (a, e) in actual.iter().zip(expected.iter()) {
+                assert!((a.flex_basis - e.flex_basis).abs() <= 0.1, "wave flex base {index} flex_basis");
+                assert!(
+                    (a.inner_flex_basis - e.inner_flex_basis).abs() <= 0.1,
+                    "wave flex base {index} inner_flex_basis"
+                );
+                assert!(
+                    (a.resolved_minimum_main_size - e.resolved_minimum_main_size).abs() <= 0.1,
+                    "wave flex base {index} resolved_minimum_main_size"
+                );
+                assert!(
+                    (a.hypothetical_inner_main - e.hypothetical_inner_main).abs() <= 0.1,
+                    "wave flex base {index} hypothetical_inner_main"
+                );
+                assert!(
+                    (a.hypothetical_outer_main - e.hypothetical_outer_main).abs() <= 0.1,
+                    "wave flex base {index} hypothetical_outer_main"
+                );
+                assert_eq!(a.flex_basis_is_definite, e.flex_basis_is_definite);
+            }
+        }
+    }
+    for (index, (input, output)) in align_inputs.iter().zip(align_outputs.iter()).enumerate() {
+        if let Some(actual) = output {
+            let expected = solve_align_stock(input);
+            assert_close(actual, &expected, &format!("wave align axis {index}"));
+        }
+    }
     if let Some(timing) = timing {
+        assert!(timing.grid_align_ns.unwrap_or(0.0) >= 0.0);
+        assert!(timing.flex_base_ns.unwrap_or(0.0) >= 0.0);
         assert!(timing.flex_ns.unwrap_or(0.0) >= 0.0);
         assert!(timing.grid_maximise_ns.unwrap_or(0.0) >= 0.0);
         assert!(timing.grid_ns.unwrap_or(0.0) >= 0.0);

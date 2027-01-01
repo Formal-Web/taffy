@@ -991,6 +991,247 @@ fn determine_available_space(
 ///   When determining the flex base size, the item’s min and max main sizes are ignored (no clamping occurs).
 ///   Furthermore, the sizing calculations that floor the content box size at zero when applying box-sizing are also ignored.
 ///   (For example, an item with a specified size of zero, positive padding, and box-sizing: border-box will have an outer flex base size of zero—and hence a negative inner flex base size.)
+/// How an item's used flex basis was resolved before the pure base-size stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum FlexBasisPrepared {
+    /// The used flex basis is definite (branch A or a resolved sizing keyword).
+    Definite(f32),
+    /// The item must be measured under the given sizing-keyword constraint
+    /// (or under max-content when `None`).
+    Measure(Option<AvailableSpace>),
+}
+
+/// Container-side inputs for resolving one flex item's base size.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FlexBaseContainerSizing {
+    pub(super) dir: FlexDirection,
+    pub(super) available_space: Size<AvailableSpace>,
+    pub(super) cross_axis_parent_size: Option<f32>,
+    pub(super) has_definite_cross_size: bool,
+    pub(super) is_wrap: bool,
+    pub(super) line_count: Option<u16>,
+    pub(super) gap_cross: f32,
+}
+
+/// Item-side inputs for resolving one flex item's base size.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FlexBaseItemSizing {
+    pub(super) size: Size<Option<f32>>,
+    pub(super) min_size: Size<Option<f32>>,
+    pub(super) max_size: Size<Option<f32>>,
+    pub(super) aspect_ratio: Option<f32>,
+    pub(super) align_self: AlignSelf,
+    pub(super) overflow: Point<Overflow>,
+    pub(super) margin: Rect<f32>,
+    pub(super) margin_is_auto: Rect<bool>,
+    pub(super) padding: Rect<f32>,
+    pub(super) border: Rect<f32>,
+    pub(super) flex_basis: FlexBasisPrepared,
+}
+
+/// Which child measurement the base-size stage needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FlexMeasureKind {
+    /// The item's main size under the resolved flex-basis/content constraint.
+    MaxContentMain,
+    /// The item's min-content main size for an automatic minimum size.
+    MinContentMain,
+}
+
+/// Observable outputs of resolving one flex item's base size.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FlexBaseItemOutput {
+    pub(super) flex_basis: f32,
+    pub(super) inner_flex_basis: f32,
+    pub(super) flex_basis_is_definite: bool,
+    pub(super) resolved_minimum_main_size: f32,
+    pub(super) hypothetical_inner_main: f32,
+    pub(super) hypothetical_outer_main: f32,
+}
+
+fn divided_cross_space(container: &FlexBaseContainerSizing, cross_available_space: f32) -> f32 {
+    #[cfg(feature = "flexbox_balance")]
+    if let Some(line_count) = container.line_count {
+        if line_count > 1 {
+            let line_count = line_count as f32;
+            return (cross_available_space - (line_count - 1.0) * container.gap_cross) / line_count;
+        }
+    }
+    let _ = container;
+    cross_available_space
+}
+
+/// Resolve one flex item's base size and hypothetical main size from prepared
+/// style/container inputs, requesting child measurements only on branches that
+/// need them. This is the shared pure stage used by stock and research paths.
+pub(super) fn resolve_flex_base_item(
+    container: &FlexBaseContainerSizing,
+    item: &FlexBaseItemSizing,
+    measure: &mut impl FnMut(FlexMeasureKind, Size<Option<f32>>, Size<Option<f32>>, Size<AvailableSpace>) -> f32,
+) -> FlexBaseItemOutput {
+    let dir = container.dir;
+    let cross_axis_parent_size = container.cross_axis_parent_size;
+    let child_parent_size = Size::from_cross(dir, cross_axis_parent_size);
+
+    // Available space for child sizing (excluding the child's margins)
+    // Min/max sizes transferred through the aspect ratio are taken into account here
+    // https://github.com/w3c/csswg-drafts/issues/10997
+    let transferred_min_size = item.min_size.maybe_apply_aspect_ratio(item.aspect_ratio);
+    let transferred_max_size = item.max_size.maybe_apply_aspect_ratio(item.aspect_ratio);
+    let child_min_cross = transferred_min_size.cross(dir);
+    let child_max_cross = transferred_max_size.cross(dir);
+
+    // Clamp available space by min- and max- size
+    let cross_axis_available_space: AvailableSpace = match container.available_space.cross(dir) {
+        AvailableSpace::Definite(val) => AvailableSpace::Definite(
+            (divided_cross_space(container, cross_axis_parent_size.unwrap_or(val)) - item.margin.cross_axis_sum(dir))
+                .max(0.0)
+                .maybe_clamp(child_min_cross, child_max_cross),
+        ),
+        AvailableSpace::MinContent => match child_min_cross {
+            Some(min) => AvailableSpace::Definite(min),
+            None => AvailableSpace::MinContent,
+        },
+        AvailableSpace::MaxContent => match child_max_cross {
+            Some(max) => AvailableSpace::Definite(max),
+            None => AvailableSpace::MaxContent,
+        },
+    };
+
+    // Known dimensions for child sizing
+    let mut child_cross_size_is_definite = item.size.cross(dir).is_some();
+    let child_known_dimensions = {
+        let mut ckd = item.size.with_main(dir, None);
+        // Clamp the definite cross size by the cross min/max sizes so that sizes
+        // transferred through an intrinsic aspect ratio (e.g. for replaced elements)
+        // are based on the used cross size.
+        ckd.set_cross(
+            dir,
+            ckd.cross(dir).maybe_clamp(transferred_min_size.cross(dir), transferred_max_size.cross(dir)),
+        );
+        if item.align_self == AlignSelf::STRETCH
+            && !item.margin_is_auto.cross_start(dir)
+            && !item.margin_is_auto.cross_end(dir)
+            && ckd.cross(dir).is_none()
+        {
+            ckd.set_cross(dir, cross_axis_available_space.into_option());
+            // The cross size of a stretched item is definite if the container has a definite
+            // cross size (https://www.w3.org/TR/css-flexbox-1/#definite-sizes)
+            child_cross_size_is_definite =
+                !container.is_wrap && container.has_definite_cross_size && cross_axis_parent_size.is_some();
+        }
+        ckd
+    };
+
+    let (flex_basis, mut flex_basis_is_definite, keyword_main_available_space) = match item.flex_basis {
+        FlexBasisPrepared::Definite(value) => (value, true, None),
+        FlexBasisPrepared::Measure(available) => (0.0, false, available),
+    };
+
+    let mut flex_basis = if flex_basis_is_definite {
+        flex_basis
+    } else if child_cross_size_is_definite {
+        // B. If the flex item has an intrinsic aspect ratio, a used flex basis of
+        //    content, and a definite cross size, then the flex base size is calculated
+        //    from its inner cross size and the flex item's intrinsic aspect ratio.
+        if let (Some(ratio), Some(cross)) = (item.aspect_ratio, child_known_dimensions.cross(dir)) {
+            flex_basis_is_definite = true;
+            if dir.is_row() { cross * ratio } else { cross / ratio }
+        } else {
+            // E. Otherwise, size the item into the available space using its used flex basis
+            //    in place of its main size, treating content as max-content.
+            let child_available_space = Size::MAX_CONTENT
+                .with_main(
+                    dir,
+                    keyword_main_available_space.unwrap_or(
+                        // Map AvailableSpace::Definite to AvailableSpace::MaxContent
+                        if container.available_space.main(dir) == AvailableSpace::MinContent {
+                            AvailableSpace::MinContent
+                        } else {
+                            AvailableSpace::MaxContent
+                        },
+                    ),
+                )
+                .with_cross(dir, cross_axis_available_space);
+            debug_log!("COMPUTE CHILD BASE SIZE:");
+            measure(FlexMeasureKind::MaxContentMain, child_known_dimensions, child_parent_size, child_available_space)
+        }
+    } else {
+        // E. Otherwise, size the item into the available space using its used flex basis
+        //    in place of its main size, treating content as max-content.
+        let child_available_space = Size::MAX_CONTENT
+            .with_main(
+                dir,
+                keyword_main_available_space.unwrap_or(
+                    // Map AvailableSpace::Definite to AvailableSpace::MaxContent
+                    if container.available_space.main(dir) == AvailableSpace::MinContent {
+                        AvailableSpace::MinContent
+                    } else {
+                        AvailableSpace::MaxContent
+                    },
+                ),
+            )
+            .with_cross(dir, cross_axis_available_space);
+        debug_log!("COMPUTE CHILD BASE SIZE:");
+        measure(FlexMeasureKind::MaxContentMain, child_known_dimensions, child_parent_size, child_available_space)
+    };
+
+    // Floor flex-basis by the padding_border_sum (floors inner_flex_basis at zero)
+    // This seems to be in violation of the spec which explicitly states that the content box should not be floored at zero
+    // (like it usually is) when calculating the flex-basis. But including this matches both Chrome and Firefox's behaviour.
+    //
+    // TODO: resolve spec violation
+    // Spec: https://www.w3.org/TR/css-flexbox-1/#intrinsic-item-contributions
+    // Spec: https://www.w3.org/TR/css-flexbox-1/#change-2016-max-contribution
+    let padding_border_sum = item.padding.main_axis_sum(dir) + item.border.main_axis_sum(dir);
+    flex_basis = flex_basis.max(padding_border_sum);
+    let inner_flex_basis = flex_basis - padding_border_sum;
+
+    let padding_border_axes_sums = (item.padding + item.border).sum_axes().map(Some);
+
+    // Note that it is important that the `parent_size` parameter in the main axis is not set for this
+    // function call as it used for resolving percentages, and percentage size in an axis should not contribute
+    // to a min-content contribution in that same axis. However the `parent_size` and `available_space` *should*
+    // be set to their usual values in the cross axis so that wrapping content can wrap correctly.
+    //
+    // See https://drafts.csswg.org/css-sizing-3/#min-percentage-contribution
+    let style_min_main_size =
+        item.min_size.or(item.overflow.map(Overflow::maybe_into_automatic_min_size).into()).main(dir);
+
+    let resolved_minimum_main_size = style_min_main_size.unwrap_or_else(|| {
+        let min_content_main_size = {
+            let child_available_space = Size::MIN_CONTENT.with_cross(dir, cross_axis_available_space);
+            debug_log!("COMPUTE CHILD MIN SIZE:");
+            measure(FlexMeasureKind::MinContentMain, child_known_dimensions, child_parent_size, child_available_space)
+        };
+
+        // 4.5. Automatic Minimum Size of Flex Items
+        // https://www.w3.org/TR/css-flexbox-1/#min-size-auto
+        let clamped_min_content_size =
+            min_content_main_size.maybe_min(item.size.main(dir)).maybe_min(transferred_max_size.main(dir));
+        clamped_min_content_size.maybe_max(padding_border_axes_sums.main(dir))
+    });
+
+    // Sizes transferred through the aspect ratio clamp the hypothetical main size,
+    // but do not participate in resolving flexible lengths or clamping the final size.
+    // https://github.com/w3c/csswg-drafts/issues/10997
+    let hypothetical_inner_min_main = resolved_minimum_main_size
+        .maybe_max(transferred_min_size.main(dir))
+        .maybe_max(padding_border_axes_sums.main(dir));
+    let hypothetical_inner_size =
+        flex_basis.maybe_clamp(Some(hypothetical_inner_min_main), transferred_max_size.main(dir));
+    let hypothetical_outer_size = hypothetical_inner_size + item.margin.main_axis_sum(dir);
+
+    FlexBaseItemOutput {
+        flex_basis,
+        inner_flex_basis,
+        flex_basis_is_definite,
+        resolved_minimum_main_size,
+        hypothetical_inner_main: hypothetical_inner_size,
+        hypothetical_outer_main: hypothetical_outer_size,
+    }
+}
+
 #[inline]
 fn determine_flex_base_size(
     tree: &mut impl LayoutFlexboxContainer,
@@ -999,64 +1240,23 @@ fn determine_flex_base_size(
     flex_items: &mut [FlexItem],
 ) {
     let dir = constants.dir;
+    let container = FlexBaseContainerSizing {
+        dir,
+        available_space,
+        cross_axis_parent_size: constants.node_inner_size.cross(dir),
+        has_definite_cross_size: constants.has_definite_cross_size,
+        is_wrap: constants.is_wrap,
+        #[cfg(feature = "flexbox_balance")]
+        line_count: constants.line_count,
+        #[cfg(not(feature = "flexbox_balance"))]
+        line_count: None,
+        gap_cross: constants.gap.cross(dir),
+    };
+    #[cfg(feature = "research-flex-base")]
+    let mut captured_items: Vec<crate::compute::flexbox::research_base::FlexBaseItemInput> = Vec::new();
 
     for child in flex_items.iter_mut() {
         let child_style = tree.get_flexbox_child_style(child.node);
-
-        // Parent size for child sizing
-        let cross_axis_parent_size = constants.node_inner_size.cross(dir);
-        let child_parent_size = Size::from_cross(dir, cross_axis_parent_size);
-
-        // Available space for child sizing (excluding the child's margins)
-        // Min/max sizes transferred through the aspect ratio are taken into account here
-        // https://github.com/w3c/csswg-drafts/issues/10997
-        let transferred_min_size = child.min_size.maybe_apply_aspect_ratio(child.aspect_ratio);
-        let transferred_max_size = child.max_size.maybe_apply_aspect_ratio(child.aspect_ratio);
-        let child_min_cross = transferred_min_size.cross(dir);
-        let child_max_cross = transferred_max_size.cross(dir);
-
-        // Clamp available space by min- and max- size
-        let cross_axis_available_space: AvailableSpace = match available_space.cross(dir) {
-            AvailableSpace::Definite(val) => AvailableSpace::Definite(
-                (constants.divided_cross_space(cross_axis_parent_size.unwrap_or(val))
-                    - child.margin.cross_axis_sum(dir))
-                .max(0.0)
-                .maybe_clamp(child_min_cross, child_max_cross),
-            ),
-            AvailableSpace::MinContent => match child_min_cross {
-                Some(min) => AvailableSpace::Definite(min),
-                None => AvailableSpace::MinContent,
-            },
-            AvailableSpace::MaxContent => match child_max_cross {
-                Some(max) => AvailableSpace::Definite(max),
-                None => AvailableSpace::MaxContent,
-            },
-        };
-
-        // Known dimensions for child sizing
-        let mut child_cross_size_is_definite = child.size.cross(dir).is_some();
-        let child_known_dimensions = {
-            let mut ckd = child.size.with_main(dir, None);
-            // Clamp the definite cross size by the cross min/max sizes so that sizes
-            // transferred through an intrinsic aspect ratio (e.g. for replaced elements)
-            // are based on the used cross size.
-            ckd.set_cross(
-                dir,
-                ckd.cross(dir).maybe_clamp(transferred_min_size.cross(dir), transferred_max_size.cross(dir)),
-            );
-            if child.align_self == AlignSelf::STRETCH
-                && !child.margin_is_auto.cross_start(constants.dir)
-                && !child.margin_is_auto.cross_end(constants.dir)
-                && ckd.cross(dir).is_none()
-            {
-                ckd.set_cross(dir, cross_axis_available_space.into_option());
-                // The cross size of a stretched item is definite if the container has a definite
-                // cross size (https://www.w3.org/TR/css-flexbox-1/#definite-sizes)
-                child_cross_size_is_definite =
-                    !constants.is_wrap && constants.has_definite_cross_size && cross_axis_parent_size.is_some();
-            }
-            ckd
-        };
 
         let box_sizing_adjustment = child.box_sizing_adjustment(&child_style).main(dir);
         // Percentage flex basis values resolve against the container's inner main size, but only
@@ -1068,195 +1268,122 @@ fn determine_flex_base_size(
         let flex_basis = flex_basis_style
             .maybe_resolve(percent_resolution_main_size, |val, basis| tree.calc(val, basis))
             .maybe_add(box_sizing_adjustment);
+        let main_size = child.size.main(dir);
+        let main_stretch_size = percent_resolution_main_size.maybe_sub(child.margin.main_axis_sum(dir)).maybe_max(0.0);
+
+        // A. If the item has a definite used flex basis, that's the flex base size.
+        // A flex basis that is a sizing keyword (min-content, max-content, fit-content,
+        // fit-content(...), stretch) is used in place of the main size property: `stretch`
+        // resolves to an exact (definite) size while the other keywords determine the
+        // available space constraint the item is measured under.
+        let flex_basis_prepared = if flex_basis_style.is_content() {
+            FlexBasisPrepared::Measure(None)
+        } else if flex_basis_style.is_sizing_keyword() {
+            match resolve_sizing_keyword(
+                flex_basis_style,
+                main_stretch_size,
+                percent_resolution_main_size,
+                |val, basis| tree.calc(val, basis),
+            ) {
+                Some(SizingKeywordResolution::Exact(size)) => FlexBasisPrepared::Definite(size),
+                Some(SizingKeywordResolution::Measure(available)) => FlexBasisPrepared::Measure(Some(available)),
+                None => FlexBasisPrepared::Measure(None),
+            }
+        } else if let Some(value) = flex_basis.or(main_size.filter(|_| flex_basis_style.is_auto())) {
+            FlexBasisPrepared::Definite(value)
+        } else if flex_basis_style.is_auto() {
+            // A main size that is a sizing keyword either resolves to an exact size or
+            // determines the available space constraint the item is measured under.
+            match resolve_sizing_keyword(
+                child.size_style.main(dir),
+                main_stretch_size,
+                percent_resolution_main_size,
+                |val, basis| tree.calc(val, basis),
+            ) {
+                Some(SizingKeywordResolution::Exact(size)) => FlexBasisPrepared::Definite(size),
+                Some(SizingKeywordResolution::Measure(available)) => FlexBasisPrepared::Measure(Some(available)),
+                None => FlexBasisPrepared::Measure(None),
+            }
+        } else {
+            FlexBasisPrepared::Measure(None)
+        };
 
         drop(child_style);
 
-        child.flex_basis = 'flex_basis: {
-            // A. If the item has a definite used flex basis, that’s the flex base size.
-
-            // B. If the flex item has an intrinsic aspect ratio,
-            //    a used flex basis of content, and a definite cross size,
-            //    then the flex base size is calculated from its inner
-            //    cross size and the flex item’s intrinsic aspect ratio.
-
-            let main_size = child.size.main(dir);
-            let main_stretch_size =
-                percent_resolution_main_size.maybe_sub(child.margin.main_axis_sum(dir)).maybe_max(0.0);
-
-            // A flex basis that is a sizing keyword (min-content, max-content, fit-content,
-            // fit-content(...), stretch) is used in place of the main size property: `stretch`
-            // resolves to an exact (definite) size while the other keywords determine the
-            // available space constraint the item is measured under. A keyword that cannot be
-            // resolved in the current context behaves as `content`.
-            let keyword_main_available_space = if flex_basis_style.is_content() {
-                // A flex basis of `content` indicates an automatic size based on the item's
-                // content: the item is measured (ignoring its main size property) under the
-                // default constraint below
-                None
-            } else if flex_basis_style.is_sizing_keyword() {
-                match resolve_sizing_keyword(
-                    flex_basis_style,
-                    main_stretch_size,
-                    percent_resolution_main_size,
-                    |val, basis| tree.calc(val, basis),
-                ) {
-                    Some(SizingKeywordResolution::Exact(size)) => {
-                        child.flex_basis_is_definite = true;
-                        break 'flex_basis size;
-                    }
-                    Some(SizingKeywordResolution::Measure(available)) => Some(available),
-                    None => None,
-                }
-            } else {
-                if let Some(flex_basis) = flex_basis.or(main_size.filter(|_| flex_basis_style.is_auto())) {
-                    child.flex_basis_is_definite = true;
-                    break 'flex_basis flex_basis;
-                };
-
-                // A main size that is a sizing keyword either resolves to an exact size or
-                // determines the available space constraint the item is measured under
-                if flex_basis_style.is_auto() {
-                    match resolve_sizing_keyword(
-                        child.size_style.main(dir),
-                        main_stretch_size,
-                        percent_resolution_main_size,
-                        |val, basis| tree.calc(val, basis),
-                    ) {
-                        Some(SizingKeywordResolution::Exact(size)) => {
-                            child.flex_basis_is_definite = true;
-                            break 'flex_basis size;
-                        }
-                        Some(SizingKeywordResolution::Measure(available)) => Some(available),
-                        None => None,
-                    }
-                } else {
-                    None
-                }
-            };
-
-            // C. If the used flex basis is content or depends on its available space,
-            //    and the flex container is being sized under a min-content or max-content
-            //    constraint (e.g. when performing automatic table layout [CSS21]),
-            //    size the item under that constraint. The flex base size is the item’s
-            //    resulting main size.
-
-            // This is covered by the implementation of E below, which passes the available_space constraint
-            // through to the child size computation. It may need a separate implementation if/when D is implemented.
-
-            // D. Otherwise, if the used flex basis is content or depends on its
-            //    available space, the available main size is infinite, and the flex item’s
-            //    inline axis is parallel to the main axis, lay the item out using the rules
-            //    for a box in an orthogonal flow [CSS3-WRITING-MODES]. The flex base size
-            //    is the item’s max-content main size.
-
-            // TODO if/when vertical writing modes are supported
-
-            // If the item has an aspect ratio and a definite cross size then the flex base size
-            // is calculated by transferring that cross size through the aspect ratio (case B
-            // above), and is therefore definite.
-            if child_cross_size_is_definite {
-                if let (Some(ratio), Some(cross)) = (child.aspect_ratio, child_known_dimensions.cross(dir)) {
-                    child.flex_basis_is_definite = true;
-                    break 'flex_basis if dir.is_row() { cross * ratio } else { cross / ratio };
-                }
-            }
-
-            // E. Otherwise, size the item into the available space using its used flex basis
-            //    in place of its main size, treating a value of content as max-content.
-            //    If a cross size is needed to determine the main size (e.g. when the
-            //    flex item’s main size is in its block axis) and the flex item’s cross size
-            //    is auto and not definite, in this calculation use fit-content as the
-            //    flex item’s cross size. The flex base size is the item’s resulting main size.
-
-            let child_available_space = Size::MAX_CONTENT
-                .with_main(
-                    dir,
-                    keyword_main_available_space.unwrap_or(
-                        // Map AvailableSpace::Definite to AvailableSpace::MaxContent
-                        if available_space.main(dir) == AvailableSpace::MinContent {
-                            AvailableSpace::MinContent
-                        } else {
-                            AvailableSpace::MaxContent
-                        },
-                    ),
-                )
-                .with_cross(dir, cross_axis_available_space);
-
-            debug_log!("COMPUTE CHILD BASE SIZE:");
-            break 'flex_basis tree.measure_child_size(
-                child.node,
-                child_known_dimensions,
-                child_parent_size,
-                child_available_space,
-                SizingMode::ContentSize,
-                dir.main_axis(),
-                Line::FALSE,
-            );
+        let item = FlexBaseItemSizing {
+            size: child.size,
+            min_size: child.min_size,
+            max_size: child.max_size,
+            aspect_ratio: child.aspect_ratio,
+            align_self: child.align_self,
+            overflow: child.overflow,
+            margin: child.margin,
+            margin_is_auto: child.margin_is_auto,
+            padding: child.padding,
+            border: child.border,
+            flex_basis: flex_basis_prepared,
         };
 
-        // Floor flex-basis by the padding_border_sum (floors inner_flex_basis at zero)
-        // This seems to be in violation of the spec which explicitly states that the content box should not be floored at zero
-        // (like it usually is) when calculating the flex-basis. But including this matches both Chrome and Firefox's behaviour.
-        //
-        // TODO: resolve spec violation
-        // Spec: https://www.w3.org/TR/css-flexbox-1/#intrinsic-item-contributions
-        // Spec: https://www.w3.org/TR/css-flexbox-1/#change-2016-max-contribution
-        let padding_border_sum = child.padding.main_axis_sum(constants.dir) + child.border.main_axis_sum(constants.dir);
-        child.flex_basis = child.flex_basis.max(padding_border_sum);
-
-        // The hypothetical main size is the item’s flex base size clamped according to its
-        // used min and max main sizes (and flooring the content box size at zero).
-
-        child.inner_flex_basis = child.flex_basis - padding_border_sum;
-
-        let padding_border_axes_sums = (child.padding + child.border).sum_axes().map(Some);
-
-        // Note that it is important that the `parent_size` parameter in the main axis is not set for this
-        // function call as it used for resolving percentages, and percentage size in an axis should not contribute
-        // to a min-content contribution in that same axis. However the `parent_size` and `available_space` *should*
-        // be set to their usual values in the cross axis so that wrapping content can wrap correctly.
-        //
-        // See https://drafts.csswg.org/css-sizing-3/#min-percentage-contribution
-        let style_min_main_size =
-            child.min_size.or(child.overflow.map(Overflow::maybe_into_automatic_min_size).into()).main(dir);
-
-        child.resolved_minimum_main_size = style_min_main_size.unwrap_or_else(|| {
-            let min_content_main_size = {
-                let child_available_space = Size::MIN_CONTENT.with_cross(dir, cross_axis_available_space);
-
-                debug_log!("COMPUTE CHILD MIN SIZE:");
+        #[cfg(feature = "research-flex-base")]
+        let output = {
+            let mut captured_max = None;
+            let mut captured_min = None;
+            let mut measure = |kind: FlexMeasureKind,
+                               known_dimensions: Size<Option<f32>>,
+                               parent_size: Size<Option<f32>>,
+                               child_available_space: Size<AvailableSpace>| {
+                let value = tree.measure_child_size(
+                    child.node,
+                    known_dimensions,
+                    parent_size,
+                    child_available_space,
+                    SizingMode::ContentSize,
+                    dir.main_axis(),
+                    Line::FALSE,
+                );
+                match kind {
+                    FlexMeasureKind::MaxContentMain => captured_max = Some(value),
+                    FlexMeasureKind::MinContentMain => captured_min = Some(value),
+                }
+                value
+            };
+            let output = if research_base::internal_supported(&container, &item) {
+                research_base::solve_item_research_internal(&container, &item, &mut measure)
+            } else {
+                resolve_flex_base_item(&container, &item, &mut measure)
+            };
+            captured_items.push(research_base::capture_item_input(&item, captured_max, captured_min));
+            output
+        };
+        #[cfg(not(feature = "research-flex-base"))]
+        let output = {
+            let mut measure = |_kind: FlexMeasureKind,
+                               known_dimensions: Size<Option<f32>>,
+                               parent_size: Size<Option<f32>>,
+                               child_available_space: Size<AvailableSpace>| {
                 tree.measure_child_size(
                     child.node,
-                    child_known_dimensions,
-                    child_parent_size,
+                    known_dimensions,
+                    parent_size,
                     child_available_space,
                     SizingMode::ContentSize,
                     dir.main_axis(),
                     Line::FALSE,
                 )
             };
+            resolve_flex_base_item(&container, &item, &mut measure)
+        };
+        let _ = (container, item);
 
-            // 4.5. Automatic Minimum Size of Flex Items
-            // https://www.w3.org/TR/css-flexbox-1/#min-size-auto
-            let clamped_min_content_size =
-                min_content_main_size.maybe_min(child.size.main(dir)).maybe_min(transferred_max_size.main(dir));
-            clamped_min_content_size.maybe_max(padding_border_axes_sums.main(dir))
-        });
-
-        // Sizes transferred through the aspect ratio clamp the hypothetical main size,
-        // but do not participate in resolving flexible lengths or clamping the final size.
-        // https://github.com/w3c/csswg-drafts/issues/10997
-        let hypothetical_inner_min_main = child
-            .resolved_minimum_main_size
-            .maybe_max(transferred_min_size.main(constants.dir))
-            .maybe_max(padding_border_axes_sums.main(constants.dir));
-        let hypothetical_inner_size =
-            child.flex_basis.maybe_clamp(Some(hypothetical_inner_min_main), transferred_max_size.main(constants.dir));
-        let hypothetical_outer_size = hypothetical_inner_size + child.margin.main_axis_sum(constants.dir);
-
-        child.hypothetical_inner_size.set_main(constants.dir, hypothetical_inner_size);
-        child.hypothetical_outer_size.set_main(constants.dir, hypothetical_outer_size);
+        child.flex_basis = output.flex_basis;
+        child.inner_flex_basis = output.inner_flex_basis;
+        child.flex_basis_is_definite = output.flex_basis_is_definite;
+        child.resolved_minimum_main_size = output.resolved_minimum_main_size;
+        child.hypothetical_inner_size.set_main(dir, output.hypothetical_inner_main);
+        child.hypothetical_outer_size.set_main(dir, output.hypothetical_outer_main);
     }
+    #[cfg(feature = "research-flex-base")]
+    research_base::capture_container(&container, captured_items);
 }
 
 /// Collect flex items into flex lines.
@@ -3608,3 +3735,5 @@ impl AlgoConstants {
 
 #[cfg(feature = "research-flex-onepass")]
 pub mod research;
+#[cfg(feature = "research-flex-base")]
+pub mod research_base;

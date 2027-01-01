@@ -21,6 +21,9 @@ use crate::compute::common::scrollable_overflow::{
 use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
 use crate::{AbsoluteAxis, BoxSizing, Direction, LayoutGridContainer};
 
+#[cfg(feature = "research-grid-align")]
+pub mod research;
+
 /// Align the grid tracks within the grid according to the align-content (rows) or
 /// justify-content (columns) property. This only does anything if the size of the
 /// grid is not equal to the size of the grid container in the axis being aligned.
@@ -32,6 +35,27 @@ pub(super) fn align_tracks(
     track_alignment_style: AlignContent,
     axis_is_reversed: bool,
 ) {
+    #[cfg(feature = "research-grid-align")]
+    {
+        research::capture_axis(
+            grid_container_content_box_size,
+            padding,
+            border,
+            tracks,
+            track_alignment_style,
+            axis_is_reversed,
+        );
+        if research::try_align_tracks(
+            grid_container_content_box_size,
+            padding,
+            border,
+            tracks,
+            track_alignment_style,
+            axis_is_reversed,
+        ) {
+            return;
+        }
+    }
     let used_size: f32 = tracks.iter().map(|track| track.base_size).sum();
     let free_space = grid_container_content_box_size - used_size;
     let origin = padding.start + border.start;

@@ -373,6 +373,14 @@ Existing subjects and infrastructure:
   definite-space `Maximize Tracks`, features `research-grid-maximise` and
   `research-grid-maximise-gpu`. Covers only the definite-space track
   maximisation stage and its equal distribution up to finite growth limits.
+- **Flex base-size resolution** (`research/flex-base`): CSS Flexbox 1 §9.2
+  definite prepared-domain `determine_flex_base_size`, features
+  `research-flex-base` and `research-flex-base-gpu`. Covers fully-definite
+  items (definite used flex basis and definite style min main size); other
+  items fall back to stock.
+- **Grid track alignment** (`research/grid-align`): CSS Grid 1 §12.8
+  `align_tracks`, features `research-grid-align` and `research-grid-align-gpu`.
+  Covers finite track-list offset distribution.
 - **Grid flexible-track expansion** (`research/grid-fr`): CSS Grid 1 §11.7
   definite-space `Expand Flexible Tracks` / `Find the Size of an fr`, features
   `research-grid-fr` and `research-grid-fr-gpu`. Covers only the definite fr
@@ -384,32 +392,29 @@ Existing subjects and infrastructure:
 - **Shared GPU lab** (`src/compute/research_gpu.rs`): device, buffers,
   timestamp timing, arena slice helpers, and reusable flex/grid pipeline
   creation helpers.
-- **Mixed wave smoke test** (`research/wave`): combines the four covered
+- **Mixed wave smoke test** (`research/wave`): combines the six covered
   stages in one ordered submission with shared arenas; checks stage outputs
   against stock and reports loose performance shape, not end-to-end layout yet.
 
-**Next task:** start a new subject for Flexbox base sizes
-(`determine_flex_base_size` in `src/compute/flexbox.rs`), with the
-measurement-dependent child sizing behind an explicit prepared-input seam so
-the pure per-item base-size resolution can be compared across CPU/GPU
-candidates, and stock fallback outside that domain. Add base/refinement TLA+
-models, CPU/GPU candidate matrix (sequential, across-items parallel,
-within-item parallel, GPU serial/workgroup), differential tests, benchmarks,
-and `research/flex-base/README.md`, then extend the mixed wave test to combine
-the new stage.
+**Next task:** start a new subject for Flexbox line collection and wrapping
+(`collect_flex_lines` and, if covered separately, `collect_balanced_flex_lines`
+in `src/compute/flexbox.rs`), with prepared item hypothetical outer sizes and
+stock fallback outside the prepared domain. Add base/refinement TLA+ models,
+CPU/GPU candidate matrix (sequential, across-container parallel, within-container
+parallel, GPU serial/workgroup), differential tests, benchmarks, and
+`research/flex-lines/README.md`, then extend the mixed wave test to combine the
+new stage.
 
 Backlog after that, in suggested order (pick by independent-unit count and
 work per unit, and record measured dead ends):
 
 | Algorithm / stage | Taffy seam | Parallel unit and dependency shape |
 |---|---|---|
-| Flex line collection / balancing | `collect_flex_lines`, `collect_balanced_flex_lines` | Sequential wrap/balance per container; batch across containers |
 | Flex cross sizing / baselines | `determine_hypothetical_cross_size`, `calculate_children_base_lines`, `calculate_cross_size` | Per line/item after main sizes |
 | Flex cross-axis free space / alignment | `distribute_remaining_free_space`, `align_flex_items_along_cross_axis` | Per line/item geometry after cross sizes |
 | Flex final positioning | `final_layout_pass` | Per line/item after all item sizes known |
 | Grid explicit/implicit sizing and placement | `compute_explicit_grid_size_in_axis`, `place_grid_items` | Mostly sequential occupancy per grid; batch across containers |
 | Grid intrinsic track sizing | `resolve_intrinsic_track_sizes`, `distribute_item_space_to_base_size`, `distribute_item_space_to_growth_limit` | Per item contributions then per-track distribution; child measurement seam |
-| Grid track alignment | `align_tracks` | Per-axis prefix/offset geometry |
 | Grid item alignment/positioning | `align_and_position_item` | Per item after track geometry; recursive child layout seam |
 | Block flow / margin collapse / floats | `compute_inner`, `generate_item_list`, `FloatContext` | Sequential per block formatting context; batch across containers |
 | Leaf box model | `compute_leaf_layout` | Per node geometry after style/intrinsics |
@@ -468,6 +473,31 @@ pass, and the four barrier-off controls (`MC_GridMaximiseNoInitBarrier`,
 counterexample. To run one configuration, pass its name, for example
 `research/grid-maximise/verify.sh MC_GridMaximiseSweep`.
 
+### Flexbox base sizes (`research/flex-base`)
+
+`FlexBase.tla` is the reference for CSS Flexbox 1 §9.2 base-size resolution on
+the fully-definite prepared domain, and `FlexBaseParallel.tla` models
+independent per-item execution with no shared mutable state or synchronization
+barriers. `research/flex-base/README.md` describes the candidate fast path,
+the prepared child-measurement seam, supported domain, correctness checks and
+benchmark harness.
+
+Run all checks with `research/flex-base/verify.sh`. Both `MC_FlexBase` and
+`MC_FlexBaseParallel` must pass; the parallel model has no barrier negative
+controls because items are independent.
+
+### CSS Grid track alignment (`research/grid-align`)
+
+`GridAlign.tla` is the reference for per-track offset distribution from the
+axis-level alignment scalars, and `GridAlignWorkgroup.tla` models the
+workgroup-per-axis Hillis-Steele prefix scan with load/scan barrier switches.
+`research/grid-align/README.md` describes the candidate implementations,
+supported domain, correctness checks and benchmark harness.
+
+Run all checks with `research/grid-align/verify.sh`. `MC_GridAlign` and
+`MC_GridAlignWorkgroup` must pass; `MC_GridAlignNoLoadBarrier` and
+`MC_GridAlignNoScanBarrier` must report `SameAsReference` violations.
+
 ### CSS Grid stretch auto tracks (`research/grid-stretch`)
 
 `GridStretch.tla` is the reference for CSS Grid 1 §11.8 *Stretch auto Tracks*
@@ -507,10 +537,11 @@ example `research/grid-fr/verify.sh MC_GridFrSweep`.
 
 ### Mixed multi-subject wave (`research/wave`)
 
-`src/compute/research_wave_gpu.rs` and `research/wave/bench.rs` run captured flex
-lines, grid maximize-tracks axes, grid flexible-track axes and grid
-stretch-auto-tracks axes through one shared storage-buffer arena in a single
-command submission, with the flex wave before the grid maximize wave, the grid
-flexible-track wave and the grid stretch wave, and one staging readback.
+`src/compute/research_wave_gpu.rs` and `research/wave/bench.rs` run captured
+flex base-size containers, flex lines, grid maximize-tracks axes, grid
+flexible-track axes, grid stretch-auto-tracks axes and grid track-alignment
+axes through one shared storage-buffer arena in a single command submission,
+in dependency order flex base, flex flexible-length, grid maximize, grid
+flexible-track, grid stretch and grid align, with one staging readback.
 `tests/research_wave.rs` checks each wave's stage outputs against stock. See
 `research/wave/README.md` for measured transfer/wall overlap and limits.
