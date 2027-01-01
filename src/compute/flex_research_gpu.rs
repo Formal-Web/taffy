@@ -121,7 +121,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
     var initial_total = 0.0;
     var initial_slope = 0.0;
-    var total_grow = 0.0;
+    var initial_active = 0i;
     var event_len = 0u;
     for (var i: u32 = 0u; i < count; i = i + 1u) {
         let base = (start + i) * 8u;
@@ -130,7 +130,6 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         let lo = items[base + 2u];
         let hi = items[base + 3u];
         let has_max = items[base + 4u];
-        total_grow = total_grow + grow;
         initial_total = initial_total + clamp_item(basis, lo, hi, has_max);
         var below_max_at_zero = true;
         if (has_max > 0.5 && basis >= hi) {
@@ -138,6 +137,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         }
         if (basis >= lo && below_max_at_zero) {
             initial_slope = initial_slope + grow;
+            initial_active = initial_active + 1i;
         }
         if (basis < lo) {
             let position = (lo - basis) / grow;
@@ -166,9 +166,11 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var previous_position = 0.0;
     var current_total = initial_total;
     var current_slope = initial_slope;
+    var current_active = initial_active;
     var selected = 0.0;
     var selected_total = initial_total;
     var selected_slope = initial_slope;
+    var selected_active = initial_active;
     var event_index = 0u;
     var lambda = 0.0;
     var resolved = false;
@@ -179,6 +181,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         let position = scratch[event_base + event_index * 2u];
         let total_at_position = current_total + current_slope * (position - previous_position);
         var slope_delta = 0.0;
+        var active_delta = 0i;
         loop {
             if (event_index >= event_len) {
                 break;
@@ -187,20 +190,28 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
             if (next_position != position) {
                 break;
             }
-            slope_delta = slope_delta + scratch[event_base + event_index * 2u + 1u];
+            let delta = scratch[event_base + event_index * 2u + 1u];
+            slope_delta = slope_delta + delta;
+            if (delta > 0.0) {
+                active_delta = active_delta + 1i;
+            } else if (delta < 0.0) {
+                active_delta = active_delta - 1i;
+            }
             event_index = event_index + 1u;
         }
         let slope_after = current_slope + slope_delta;
+        let active_after = current_active + active_delta;
         if (total_at_position <= inner) {
             selected = position;
             selected_total = total_at_position;
             selected_slope = slope_after;
+            selected_active = active_after;
             current_total = total_at_position;
             current_slope = slope_after;
+            current_active = active_after;
             previous_position = position;
         } else {
-            let slope_epsilon = 1e-4 * (1.0 + total_grow);
-            if (current_slope > slope_epsilon) {
+            if (current_active > 0i) {
                 lambda = previous_position + (inner - current_total) / current_slope;
             } else {
                 lambda = previous_position;
@@ -210,8 +221,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         }
     }
     if (!resolved) {
-        let slope_epsilon = 1e-4 * (1.0 + total_grow);
-        if (abs(selected_slope) > slope_epsilon) {
+        if (selected_active > 0i) {
             lambda = selected + (inner - selected_total) / selected_slope;
         } else {
             lambda = selected;
@@ -268,11 +278,14 @@ const INF_POSITION: f32 = 3.4028234663852886e38;
 var<workgroup> positions: array<f32, 256>;
 var<workgroup> deltas: array<f32, 256>;
 var<workgroup> prefix_delta: array<f32, 256>;
+var<workgroup> prefix_count: array<i32, 256>;
 var<workgroup> prefix_area: array<f32, 256>;
 var<workgroup> lane_totals: array<f32, 64>;
+var<workgroup> lane_count_totals: array<i32, 64>;
 var<workgroup> reduce_total: array<f32, 64>;
 var<workgroup> reduce_slope: array<f32, 64>;
-var<workgroup> reduce_grow: array<f32, 64>;
+var<workgroup> reduce_count: array<i32, 64>;
+var<workgroup> event_len_shared: u32;
 var<workgroup> event_counter: atomic<u32>;
 var<workgroup> best_index: atomic<u32>;
 
@@ -303,6 +316,7 @@ fn main(
     if (lane == 0u) {
         atomicStore(&event_counter, 0u);
         atomicStore(&best_index, 0u);
+        event_len_shared = 0u;
     }
     workgroupBarrier();
 
@@ -313,7 +327,7 @@ fn main(
 
     var partial_total = 0.0;
     var partial_slope = 0.0;
-    var partial_grow = 0.0;
+    var partial_count = 0i;
     for (var item_index: u32 = lane; item_index < count; item_index = item_index + WORKGROUP_LANES) {
         let base = (start + item_index) * 8u;
         let basis = items[base];
@@ -321,7 +335,6 @@ fn main(
         let lo = items[base + 2u];
         let hi = items[base + 3u];
         let has_max = items[base + 4u];
-        partial_grow = partial_grow + grow;
         partial_total = partial_total + clamp_item(basis, lo, hi, has_max);
         var below_max_at_zero = true;
         if (has_max > 0.5 && basis >= hi) {
@@ -329,6 +342,7 @@ fn main(
         }
         if (basis >= lo && below_max_at_zero) {
             partial_slope = partial_slope + grow;
+            partial_count = partial_count + 1i;
         }
         if (basis < lo) {
             let position = (lo - basis) / grow;
@@ -350,8 +364,13 @@ fn main(
 
     reduce_total[lane] = partial_total;
     reduce_slope[lane] = partial_slope;
-    reduce_grow[lane] = partial_grow;
+    reduce_count[lane] = partial_count;
     workgroupBarrier();
+    if (lane == 0u) {
+        // Publish the event count through a plain workgroup variable so it can
+        // be read in uniform control flow; the atomic load is not uniform.
+        event_len_shared = atomicLoad(&event_counter);
+    }
     var stride = 32u;
     loop {
         if (stride == 0u) {
@@ -360,20 +379,19 @@ fn main(
         if (lane < stride) {
             reduce_total[lane] = reduce_total[lane] + reduce_total[lane + stride];
             reduce_slope[lane] = reduce_slope[lane] + reduce_slope[lane + stride];
-            reduce_grow[lane] = reduce_grow[lane] + reduce_grow[lane + stride];
+            reduce_count[lane] = reduce_count[lane] + reduce_count[lane + stride];
         }
         workgroupBarrier();
         stride = stride >> 1u;
     }
     let initial_total = reduce_total[0];
     let initial_slope = reduce_slope[0];
-    let total_grow = reduce_grow[0];
-    let event_len = atomicLoad(&event_counter);
+    let initial_count = reduce_count[0];
+    let event_len = workgroupUniformLoad(&event_len_shared);
 
     var lambda = 0.0;
     if (event_len == 0u) {
-        let slope_epsilon = 1e-4 * (1.0 + total_grow);
-        if (initial_slope > slope_epsilon) {
+        if (initial_count > 0i) {
             lambda = (inner - initial_total) / initial_slope;
         } else {
             lambda = 0.0;
@@ -420,24 +438,39 @@ fn main(
             k = k << 1u;
         }
 
-        // Inclusive prefix scan of slope deltas: each lane owns VALUES_PER_LANE
-        // contiguous slots, sums locally in registers, then one lane-total scan
-        // and one offset add.
+        // Inclusive prefix scans of slope deltas and the number of growing
+        // items: each lane owns VALUES_PER_LANE contiguous slots, sums locally
+        // in registers, then one lane-total scan and one offset add.
         let block_base = lane * VALUES_PER_LANE;
         var values: array<f32, 4>;
+        var count_values: array<i32, 4>;
         var running = 0.0;
+        var running_count = 0i;
         for (var slot: u32 = 0u; slot < VALUES_PER_LANE; slot = slot + 1u) {
-            running = running + deltas[block_base + slot];
+            let index = block_base + slot;
+            let delta = deltas[index];
+            running = running + delta;
             values[slot] = running;
+            if (delta > 0.0) {
+                running_count = running_count + 1i;
+            } else if (delta < 0.0) {
+                running_count = running_count - 1i;
+            }
+            count_values[slot] = running_count;
         }
         lane_totals[lane] = running;
+        lane_count_totals[lane] = running_count;
         workgroupBarrier();
         var lane_offset = 0.0;
+        var lane_count_offset = 0i;
         for (var previous_lane: u32 = 0u; previous_lane < lane; previous_lane = previous_lane + 1u) {
             lane_offset = lane_offset + lane_totals[previous_lane];
+            lane_count_offset = lane_count_offset + lane_count_totals[previous_lane];
         }
         for (var slot: u32 = 0u; slot < VALUES_PER_LANE; slot = slot + 1u) {
-            prefix_delta[block_base + slot] = values[slot] + lane_offset;
+            let index = block_base + slot;
+            prefix_delta[index] = values[slot] + lane_offset;
+            prefix_count[index] = count_values[slot] + lane_count_offset;
         }
         workgroupBarrier();
 
@@ -480,9 +513,8 @@ fn main(
         }
         workgroupBarrier();
         let encoded_index = atomicLoad(&best_index);
-        let slope_epsilon = 1e-4 * (1.0 + total_grow);
         if (encoded_index == 0u) {
-            if (initial_slope > slope_epsilon) {
+            if (initial_count > 0i) {
                 lambda = (inner - initial_total) / initial_slope;
             } else {
                 lambda = 0.0;
@@ -492,7 +524,8 @@ fn main(
             let selected = positions[selected_index];
             let selected_total = initial_total + prefix_area[selected_index];
             let selected_slope = initial_slope + prefix_delta[selected_index];
-            if (abs(selected_slope) > slope_epsilon) {
+            let selected_count = initial_count + prefix_count[selected_index];
+            if (selected_count > 0i) {
                 lambda = selected + (inner - selected_total) / selected_slope;
             } else {
                 lambda = selected;

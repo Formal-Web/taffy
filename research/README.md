@@ -70,7 +70,7 @@ tolerance, so they catch visible regressions but are not a fine-grained oracle
 for one algorithm stage: two implementations can produce different intermediate
 item sizes and still pass if later stages or the 0.1 px tolerance hide it. The
 fine-grained oracle is the differential check against stock Taffy described in
-step 3c.
+step 4c.
 
 ### 3. Write the base TLA+ model
 
@@ -345,12 +345,21 @@ Two practices from the flex round apply generally:
 factors >= 1, no margins or gaps, lengths scaled by 2520 so every division is
 exact. `FlexParallel.tla` gives each item a thread and switches its two barriers
 with `WaitForViolations` and `WaitForFreezes`; `FlexOnePass.tla` solves with one
-shared lambda instead of iterating rounds.
+shared lambda instead of iterating rounds. `FlexSweep.tla` models the sorted
+breakpoint event sweep shared by the CPU and serial GPU kernels.
+`FlexWorkgroup.tla` models the workgroup-per-line GPU kernel phases: parallel
+event writes, bitonic sort, block prefix scans for slope, active-item count and
+area, atomic-max breakpoint selection, and per-lane local copies.
 
 `research/flex/README.md` describes the candidate implementations, their
 supported domain, correctness checks, and benchmark harness.
 
-Run all checks with `research/flex/verify.sh`. The runner expects `MC_Both` and
-`MC_OnePass` to pass and the two barrier-off configurations to produce a
-`SameAsReference` counterexample. To run one configuration, pass its name, for
-example `research/flex/verify.sh MC_OnePass`.
+Run all checks with `research/flex/verify.sh`. The runner expects `MC_Both`,
+`MC_OnePass`, `MC_Sweep`, and `MC_Workgroup` to pass, and every barrier-off
+configuration to produce a `SameAsReference` counterexample: the two
+`FlexParallel` controls (`MC_NoViolationBarrier`, `MC_NoFreezeBarrier`) and one
+`FlexWorkgroup` control per barrier switch (`Init`, `Events`, `Reduce`, `Sort`,
+`DeltaTotals`, `DeltaValues`, `AreaTotals`, `AreaValues`, `Best`). Deadlock
+checking stays enabled; every model stutters once `AllDone` is reached. To run
+one configuration, pass its name, for example `research/flex/verify.sh
+MC_OnePass`.

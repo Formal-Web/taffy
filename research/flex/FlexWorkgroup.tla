@@ -16,17 +16,20 @@ INF == 100000000
 AllLanesDoneAt(pc, stage) == \A l \in Lanes : pc[l] >= stage
 MaxInt(a, b) == IF a > b THEN a ELSE b
 
-VARIABLES in, pc, positions, deltas, prefix_delta, prefix_area, lane_totals,
-          lane_values, reduce_total, reduce_slope, reduce_grow, event_counter,
-          best_index, lane_initial_total, lane_initial_slope, lane_initial_grow,
+VARIABLES in, pc, positions, deltas, prefix_delta, prefix_count, prefix_area,
+          lane_totals, lane_count_totals, lane_values, lane_count_values,
+          reduce_total, reduce_slope, reduce_count, event_counter, best_index,
+          lane_initial_total, lane_initial_slope, lane_initial_count,
           lane_event_len, outputs
-vars == <<in, pc, positions, deltas, prefix_delta, prefix_area, lane_totals,
-           lane_values, reduce_total, reduce_slope, reduce_grow, event_counter,
-           best_index, lane_initial_total, lane_initial_slope, lane_initial_grow,
+vars == <<in, pc, positions, deltas, prefix_delta, prefix_count, prefix_area,
+           lane_totals, lane_count_totals, lane_values, lane_count_values,
+           reduce_total, reduce_slope, reduce_count, event_counter, best_index,
+           lane_initial_total, lane_initial_slope, lane_initial_count,
            lane_event_len, outputs>>
 
 LaneSlots(lane) == {lane, lane + 2}
 BlockBase(lane) == lane * ValuesPerLane
+CountDelta(v) == IF v > 0 THEN 1 ELSE IF v < 0 THEN -1 ELSE 0
 
 ItemEventSeq(x, i) ==
   LET it == x.item[i] IN
@@ -73,6 +76,11 @@ LocalPrefix(arr, base) ==
   [v \in 0..(ValuesPerLane - 1) |->
     IF v = 0 THEN arr[base] ELSE arr[base] + arr[base + 1]]
 
+LocalCountPrefix(arr, base) ==
+  [v \in 0..(ValuesPerLane - 1) |->
+    IF v = 0 THEN CountDelta(arr[base])
+    ELSE CountDelta(arr[base]) + CountDelta(arr[base + 1])]
+
 WritePrefix(arr, base, vals, offset) ==
   [arr EXCEPT ![base] = vals[0] + offset, ![base + 1] = vals[1] + offset]
 
@@ -98,14 +106,15 @@ BestCandidate(lane, index) ==
 
 LambdaFor(lane) ==
   IF best_index = 0
-  THEN IF lane_initial_slope[lane] > 0
+  THEN IF lane_initial_count[lane] > 0 /\ lane_initial_slope[lane] > 0
        THEN (in.w - lane_initial_total[lane]) \div lane_initial_slope[lane]
        ELSE 0
   ELSE LET k == best_index - 1
            selected == positions[k]
            selectedTotal == lane_initial_total[lane] + prefix_area[k]
            selectedSlope == lane_initial_slope[lane] + prefix_delta[k]
-       IN IF selectedSlope # 0
+           selectedCount == lane_initial_count[lane] + prefix_count[k]
+       IN IF selectedCount > 0 /\ selectedSlope > 0
           THEN selected + (in.w - selectedTotal) \div selectedSlope
           ELSE selected
 
@@ -117,9 +126,10 @@ InitStep(lane) ==
      THEN /\ event_counter' = 0 /\ best_index' = 0
      ELSE /\ UNCHANGED <<event_counter, best_index>>
   /\ pc' = [pc EXCEPT ![lane] = 1]
-  /\ UNCHANGED <<in, prefix_delta, prefix_area, lane_totals, lane_values,
-                 reduce_total, reduce_slope, reduce_grow, lane_initial_total,
-                 lane_initial_slope, lane_initial_grow, lane_event_len, outputs>>
+  /\ UNCHANGED <<in, prefix_delta, prefix_count, prefix_area, lane_totals,
+                 lane_count_totals, lane_values, lane_count_values, reduce_total,
+                 reduce_slope, reduce_count, lane_initial_total,
+                 lane_initial_slope, lane_initial_count, lane_event_len, outputs>>
 
 GenerateStep(lane) ==
   /\ pc[lane] = 1
@@ -134,11 +144,13 @@ GenerateStep(lane) ==
         /\ reduce_total' = [reduce_total EXCEPT ![lane] = Clamp(it.b, it)]
         /\ reduce_slope' = [reduce_slope EXCEPT
              ![lane] = IF it.b >= it.lo /\ it.b < it.hi THEN it.f ELSE 0]
-        /\ reduce_grow' = [reduce_grow EXCEPT ![lane] = it.f]
+        /\ reduce_count' = [reduce_count EXCEPT
+             ![lane] = IF it.b >= it.lo /\ it.b < it.hi THEN 1 ELSE 0]
   /\ pc' = [pc EXCEPT ![lane] = 2]
-  /\ UNCHANGED <<in, prefix_delta, prefix_area, lane_totals, lane_values,
-                 best_index, lane_initial_total, lane_initial_slope,
-                 lane_initial_grow, lane_event_len, outputs>>
+  /\ UNCHANGED <<in, prefix_delta, prefix_count, prefix_area, lane_totals,
+                 lane_count_totals, lane_values, lane_count_values, best_index,
+                 lane_initial_total, lane_initial_slope, lane_initial_count,
+                 lane_event_len, outputs>>
 
 ReduceStep(lane) ==
   /\ pc[lane] = 2
@@ -148,25 +160,27 @@ ReduceStep(lane) ==
                   ![0] = reduce_total[0] + reduce_total[1]]
           /\ reduce_slope' = [reduce_slope EXCEPT
                   ![0] = reduce_slope[0] + reduce_slope[1]]
-          /\ reduce_grow' = [reduce_grow EXCEPT
-                  ![0] = reduce_grow[0] + reduce_grow[1]]
-     ELSE /\ UNCHANGED <<reduce_total, reduce_slope, reduce_grow>>
+          /\ reduce_count' = [reduce_count EXCEPT
+                  ![0] = reduce_count[0] + reduce_count[1]]
+     ELSE /\ UNCHANGED <<reduce_total, reduce_slope, reduce_count>>
   /\ pc' = [pc EXCEPT ![lane] = 3]
-  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_area, lane_totals,
-                 lane_values, event_counter, best_index, lane_initial_total,
-                 lane_initial_slope, lane_initial_grow, lane_event_len, outputs>>
+  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_count, prefix_area,
+                 lane_totals, lane_count_totals, lane_values, lane_count_values,
+                 event_counter, best_index, lane_initial_total,
+                 lane_initial_slope, lane_initial_count, lane_event_len, outputs>>
 
 ReadReducedStep(lane) ==
   /\ pc[lane] = 3
   /\ WaitForReduce => AllLanesDoneAt(pc, 3)
   /\ lane_initial_total' = [lane_initial_total EXCEPT ![lane] = reduce_total[0]]
   /\ lane_initial_slope' = [lane_initial_slope EXCEPT ![lane] = reduce_slope[0]]
-  /\ lane_initial_grow' = [lane_initial_grow EXCEPT ![lane] = reduce_grow[0]]
+  /\ lane_initial_count' = [lane_initial_count EXCEPT ![lane] = reduce_count[0]]
   /\ lane_event_len' = [lane_event_len EXCEPT ![lane] = event_counter]
   /\ pc' = [pc EXCEPT ![lane] = 4]
-  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_area, lane_totals,
-                 lane_values, reduce_total, reduce_slope, reduce_grow,
-                 event_counter, best_index, outputs>>
+  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_count, prefix_area,
+                 lane_totals, lane_count_totals, lane_values, lane_count_values,
+                 reduce_total, reduce_slope, reduce_count, event_counter,
+                 best_index, outputs>>
 
 SortStep(lane, stage) ==
   /\ pc[lane] = 4 + stage
@@ -175,35 +189,42 @@ SortStep(lane, stage) ==
      IN /\ positions' = result[1]
         /\ deltas' = result[2]
   /\ pc' = [pc EXCEPT ![lane] = 5 + stage]
-  /\ UNCHANGED <<in, prefix_delta, prefix_area, lane_totals, lane_values,
-                 reduce_total, reduce_slope, reduce_grow, event_counter,
-                 best_index, lane_initial_total, lane_initial_slope,
-                 lane_initial_grow, lane_event_len, outputs>>
+  /\ UNCHANGED <<in, prefix_delta, prefix_count, prefix_area, lane_totals,
+                 lane_count_totals, lane_values, lane_count_values, reduce_total,
+                 reduce_slope, reduce_count, event_counter, best_index,
+                 lane_initial_total, lane_initial_slope, lane_initial_count,
+                 lane_event_len, outputs>>
 
 DeltaTotalsStep(lane) ==
   /\ pc[lane] = 7
   /\ WaitForSort => AllLanesDoneAt(pc, 7)
   /\ LET base == BlockBase(lane)
          vals == LocalPrefix(deltas, base)
+         cvals == LocalCountPrefix(deltas, base)
      IN /\ lane_values' = [lane_values EXCEPT ![lane] = vals]
         /\ lane_totals' = [lane_totals EXCEPT ![lane] = vals[1]]
+        /\ lane_count_values' = [lane_count_values EXCEPT ![lane] = cvals]
+        /\ lane_count_totals' = [lane_count_totals EXCEPT ![lane] = cvals[1]]
   /\ pc' = [pc EXCEPT ![lane] = 8]
-  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_area,
-                 reduce_total, reduce_slope, reduce_grow, event_counter,
+  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_count, prefix_area,
+                 reduce_total, reduce_slope, reduce_count, event_counter,
                  best_index, lane_initial_total, lane_initial_slope,
-                 lane_initial_grow, lane_event_len, outputs>>
+                 lane_initial_count, lane_event_len, outputs>>
 
 DeltaValuesStep(lane) ==
   /\ pc[lane] = 8
   /\ WaitForDeltaTotals => AllLanesDoneAt(pc, 8)
   /\ LET base == BlockBase(lane)
          offset == OffsetFor(lane_totals, lane)
-     IN prefix_delta' = WritePrefix(prefix_delta, base, lane_values[lane], offset)
+         count_offset == OffsetFor(lane_count_totals, lane)
+     IN /\ prefix_delta' = WritePrefix(prefix_delta, base, lane_values[lane], offset)
+        /\ prefix_count' = WritePrefix(prefix_count, base, lane_count_values[lane], count_offset)
   /\ pc' = [pc EXCEPT ![lane] = 9]
-  /\ UNCHANGED <<in, positions, deltas, prefix_area, lane_totals, reduce_total,
-                 reduce_slope, reduce_grow, event_counter, best_index,
-                 lane_initial_total, lane_initial_slope, lane_initial_grow,
-                 lane_event_len, lane_values, outputs>>
+  /\ UNCHANGED <<in, positions, deltas, prefix_area, lane_totals,
+                 lane_count_totals, reduce_total, reduce_slope, reduce_count,
+                 event_counter, best_index, lane_initial_total,
+                 lane_initial_slope, lane_initial_count, lane_event_len,
+                 lane_values, lane_count_values, outputs>>
 
 AreaTotalsStep(lane) ==
   /\ pc[lane] = 9
@@ -213,10 +234,10 @@ AreaTotalsStep(lane) ==
      IN /\ lane_values' = [lane_values EXCEPT ![lane] = result[1]]
         /\ lane_totals' = [lane_totals EXCEPT ![lane] = result[2]]
   /\ pc' = [pc EXCEPT ![lane] = 10]
-  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_area, reduce_total,
-                 reduce_slope, reduce_grow, event_counter, best_index,
-                 lane_initial_total, lane_initial_slope, lane_initial_grow,
-                 lane_event_len, outputs>>
+  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_count, prefix_area,
+                 lane_count_totals, lane_count_values, reduce_total, reduce_slope,
+                 reduce_count, event_counter, best_index, lane_initial_total,
+                 lane_initial_slope, lane_initial_count, lane_event_len, outputs>>
 
 AreaValuesStep(lane) ==
   /\ pc[lane] = 10
@@ -225,10 +246,11 @@ AreaValuesStep(lane) ==
          offset == OffsetFor(lane_totals, lane)
      IN prefix_area' = WritePrefix(prefix_area, base, lane_values[lane], offset)
   /\ pc' = [pc EXCEPT ![lane] = 11]
-  /\ UNCHANGED <<in, positions, deltas, prefix_delta, lane_totals, reduce_total,
-                 reduce_slope, reduce_grow, event_counter, best_index,
-                 lane_initial_total, lane_initial_slope, lane_initial_grow,
-                 lane_event_len, lane_values, outputs>>
+  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_count, lane_totals,
+                 lane_count_totals, reduce_total, reduce_slope, reduce_count,
+                 event_counter, best_index, lane_initial_total,
+                 lane_initial_slope, lane_initial_count, lane_event_len,
+                 lane_values, lane_count_values, outputs>>
 
 BestStep(lane) ==
   /\ pc[lane] = 11
@@ -236,10 +258,11 @@ BestStep(lane) ==
   /\ best_index' = MaxInt(best_index,
        MaxInt(BestCandidate(lane, lane), BestCandidate(lane, lane + 2)))
   /\ pc' = [pc EXCEPT ![lane] = 12]
-  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_area, lane_totals,
-                 lane_values, reduce_total, reduce_slope, reduce_grow,
-                 event_counter, lane_initial_total, lane_initial_slope,
-                 lane_initial_grow, lane_event_len, outputs>>
+  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_count, prefix_area,
+                 lane_totals, lane_count_totals, lane_values, lane_count_values,
+                 reduce_total, reduce_slope, reduce_count, event_counter,
+                 lane_initial_total, lane_initial_slope, lane_initial_count,
+                 lane_event_len, outputs>>
 
 WriteOutputStep(lane) ==
   /\ pc[lane] = 12
@@ -249,10 +272,11 @@ WriteOutputStep(lane) ==
      IN outputs' = [outputs EXCEPT
           ![item] = Clamp(in.item[item].b + lambda * in.item[item].f, in.item[item])]
   /\ pc' = [pc EXCEPT ![lane] = 13]
-  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_area, lane_totals,
-                 lane_values, reduce_total, reduce_slope, reduce_grow,
-                 event_counter, best_index, lane_initial_total,
-                 lane_initial_slope, lane_initial_grow, lane_event_len>>
+  /\ UNCHANGED <<in, positions, deltas, prefix_delta, prefix_count, prefix_area,
+                 lane_totals, lane_count_totals, lane_values, lane_count_values,
+                 reduce_total, reduce_slope, reduce_count, event_counter,
+                 best_index, lane_initial_total, lane_initial_slope,
+                 lane_initial_count, lane_event_len>>
 
 Init ==
   /\ in \in Inputs
@@ -260,19 +284,25 @@ Init ==
   /\ positions = [s \in Slots |-> -1]
   /\ deltas = [s \in Slots |-> -1]
   /\ prefix_delta = [s \in Slots |-> -1]
+  /\ prefix_count = [s \in Slots |-> -1]
   /\ prefix_area = [s \in Slots |-> -1]
   /\ lane_totals = [l \in Lanes |-> -1]
+  /\ lane_count_totals = [l \in Lanes |-> -1]
   /\ lane_values = [l \in Lanes |-> [v \in 0..(ValuesPerLane - 1) |-> -1]]
+  /\ lane_count_values = [l \in Lanes |-> [v \in 0..(ValuesPerLane - 1) |-> -1]]
   /\ reduce_total = [l \in Lanes |-> -1]
   /\ reduce_slope = [l \in Lanes |-> -1]
-  /\ reduce_grow = [l \in Lanes |-> -1]
+  /\ reduce_count = [l \in Lanes |-> -1]
   /\ event_counter = 0
   /\ best_index = 0
   /\ lane_initial_total = [l \in Lanes |-> -1]
   /\ lane_initial_slope = [l \in Lanes |-> -1]
-  /\ lane_initial_grow = [l \in Lanes |-> -1]
+  /\ lane_initial_count = [l \in Lanes |-> -1]
   /\ lane_event_len = [l \in Lanes |-> -1]
   /\ outputs = [i \in Items |-> -1]
+
+AllDone == \A l \in Lanes : pc[l] = 13
+SameAsReference == AllDone => [i \in Items |-> outputs[i]] = Reference(in)
 
 Next ==
   \/ \E l \in Lanes : InitStep(l)
@@ -286,9 +316,7 @@ Next ==
   \/ \E l \in Lanes : AreaValuesStep(l)
   \/ \E l \in Lanes : BestStep(l)
   \/ \E l \in Lanes : WriteOutputStep(l)
+  \/ (AllDone /\ UNCHANGED vars)
 
 Spec == Init /\ [][Next]_vars
-
-AllDone == \A l \in Lanes : pc[l] = 13
-SameAsReference == AllDone => [i \in Items |-> outputs[i]] = Reference(in)
-===============================================================================
+=============================================================================

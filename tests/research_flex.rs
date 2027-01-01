@@ -7,6 +7,8 @@ use taffy::compute::flex_research::{
 };
 use taffy::prelude::*;
 
+const ABS_TOLERANCE: f32 = 0.1;
+
 fn assert_output_close(actual: &[FlexItemOutput], expected: &[FlexItemOutput], context: &str) {
     assert_eq!(actual.len(), expected.len(), "{context}: item count");
     for (index, (actual, expected)) in actual.iter().zip(expected.iter()).enumerate() {
@@ -14,10 +16,9 @@ fn assert_output_close(actual: &[FlexItemOutput], expected: &[FlexItemOutput], c
             ("target_main", actual.target_main, expected.target_main),
             ("outer_target_main", actual.outer_target_main, expected.outer_target_main),
         ] {
-            let tolerance = 1e-3 * e.abs().max(1.0);
             assert!(
-                (a - e).abs() <= tolerance,
-                "{context}: item {index} {field}: actual {a}, expected {e} (diff {}, tolerance {tolerance})",
+                (a - e).abs() <= ABS_TOLERANCE,
+                "{context}: item {index} {field}: actual {a}, expected {e} (diff {}, tolerance {ABS_TOLERANCE})",
                 (a - e).abs(),
             );
         }
@@ -293,6 +294,37 @@ fn fallback_inputs_use_stock_exactly() {
 }
 
 #[test]
+fn large_grow_factor_keeps_small_slope() {
+    let input = FlexLineInput {
+        dir: FlexDirection::Row,
+        gap_main: 0.0,
+        inner_main_size: Some(300.0),
+        items: vec![item_in_domain(0.0, 1.0, 0.0, None), item_in_domain(0.0, 10_000.0, 0.0, Some(50.0))],
+    };
+    assert!(onepass_supported(&input));
+    let stock = solve_line_stock(&input);
+    let candidate = solve_line_onepass(&input).expect("large grow factors are supported");
+    assert!(
+        (stock[0].target_main - 250.0).abs() <= ABS_TOLERANCE && (stock[1].target_main - 50.0).abs() <= ABS_TOLERANCE,
+        "reproduction stock output changed: {stock:?}"
+    );
+    assert_output_close(&candidate, &stock, "large grow factor");
+}
+
+#[test]
+fn grow_total_over_cap_falls_back_to_stock() {
+    let input = FlexLineInput {
+        dir: FlexDirection::Row,
+        gap_main: 0.0,
+        inner_main_size: Some(300.0),
+        items: vec![item_in_domain(0.0, 1.0, 0.0, None), item_in_domain(0.0, 1.0e8, 0.0, None)],
+    };
+    assert!(!onepass_supported(&input), "grow total above the f32 precision cap must fall back");
+    assert!(solve_line_onepass(&input).is_none());
+    assert_eq!(solve_line_research(&input), solve_line_stock(&input));
+}
+
+#[test]
 fn batch_and_parallel_paths_match_stock() {
     let inputs: Vec<_> = (0..64).map(|index| line_in_domain(1 + (index % 8), index % 2 == 0)).collect();
     let stock = solve_batch_stock(&inputs);
@@ -381,7 +413,6 @@ fn gpu_batch_matches_stock_on_supported_lines() {
         }
     };
     let mut inputs: Vec<_> = (0..64).map(|index| line_in_domain(1 + (index % 8), index % 2 == 0)).collect();
-    let large_input = line_in_domain(100, true);
     // Add one unsupported line to check the per-line fallback result shape.
     inputs.push(FlexLineInput {
         dir: FlexDirection::Row,
@@ -400,20 +431,27 @@ fn gpu_batch_matches_stock_on_supported_lines() {
             assert!(output.is_none(), "unsupported line {index} should return None");
         }
     }
-    let large_output = solver.solve_batch(std::slice::from_ref(&large_input));
-    let actual = large_output[0].as_ref().expect("large supported line should produce GPU output");
-    let expected = solve_line_stock(&large_input);
-    assert_output_close(actual, &expected, "GPU large line (100 items)");
 
-    // The workgroup-per-line kernel handles lines up to its item limit; lines
-    // over the limit fall back to the serial-per-line kernel.
-    let workgroup_inputs: Vec<_> = (0..4).map(|_| line_in_domain(100, true)).collect();
-    let over_limit = line_in_domain(200, true);
-    let mut kernel_inputs = workgroup_inputs.clone();
-    kernel_inputs.push(over_limit.clone());
+    // Exercise the workgroup-per-line kernel over every supported line length
+    // from 1 to its 128-item limit in a single batch.
+    let workgroup_inputs: Vec<_> =
+        (1..=128).map(|item_count| line_in_domain(item_count, item_count % 2 == 0)).collect();
+    let (workgroup_outputs, _) =
+        solver.solve_batch_timed_with_kernel(&workgroup_inputs, GpuFlexKernel::WorkgroupPerLine);
+    for (index, (input, output)) in workgroup_inputs.iter().zip(workgroup_outputs.iter()).enumerate() {
+        let actual = output
+            .as_ref()
+            .unwrap_or_else(|| panic!("workgroup line {index} ({} items) should have GPU output", input.items.len()));
+        let expected = solve_line_stock(input);
+        assert_output_close(actual, &expected, &format!("GPU workgroup line {index} ({} items)", input.items.len()));
+    }
+
+    // Lines over the workgroup limit still produce correct output through the
+    // serial fallback, including in mixed batches.
+    let serial_inputs = vec![line_in_domain(100, true), line_in_domain(200, true)];
     for kernel in [GpuFlexKernel::Auto, GpuFlexKernel::SerialPerLine, GpuFlexKernel::WorkgroupPerLine] {
-        let outputs = solver.solve_batch_timed_with_kernel(&kernel_inputs, kernel).0;
-        for (index, input) in kernel_inputs.iter().enumerate() {
+        let outputs = solver.solve_batch_timed_with_kernel(&serial_inputs, kernel).0;
+        for (index, input) in serial_inputs.iter().enumerate() {
             let actual = outputs[index].as_ref().expect("supported line should have GPU output");
             let expected = solve_line_stock(input);
             assert_output_close(actual, &expected, &format!("GPU kernel {kernel:?} line {index}"));

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Run the Flex TLA+ model checks in fresh temporary directories.
 #
-# MC_Both and MC_OnePass must pass. The two barrier-off configurations are
-# negative controls: TLC must find a SameAsReference violation in each.
+# The base and refinement configurations must pass. Every barrier-off
+# configuration is a negative control: TLC must find a SameAsReference
+# violation in each. Deadlock checking stays enabled; the specs stutter at
+# AllDone instead of terminating early.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,7 +38,12 @@ MODELS=(
     "MC_Workgroup:pass"
     "MC_WorkgroupNoInitBarrier:fail"
     "MC_WorkgroupNoEventBarrier:fail"
+    "MC_WorkgroupNoReduceBarrier:fail"
     "MC_WorkgroupNoSortBarrier:fail"
+    "MC_WorkgroupNoDeltaTotalsBarrier:fail"
+    "MC_WorkgroupNoDeltaValuesBarrier:fail"
+    "MC_WorkgroupNoAreaTotalsBarrier:fail"
+    "MC_WorkgroupNoAreaValuesBarrier:fail"
     "MC_WorkgroupNoBestBarrier:fail"
 )
 
@@ -45,7 +52,7 @@ if [[ $# -gt 0 ]]; then
     for model in "$@"; do
         case "$model" in
             MC_Both|MC_OnePass|MC_Sweep|MC_Workgroup) MODELS+=("$model:pass") ;;
-            MC_NoViolationBarrier|MC_NoFreezeBarrier|MC_WorkgroupNoInitBarrier|MC_WorkgroupNoEventBarrier|MC_WorkgroupNoSortBarrier|MC_WorkgroupNoBestBarrier) MODELS+=("$model:fail") ;;
+            MC_NoViolationBarrier|MC_NoFreezeBarrier|MC_WorkgroupNoInitBarrier|MC_WorkgroupNoEventBarrier|MC_WorkgroupNoReduceBarrier|MC_WorkgroupNoSortBarrier|MC_WorkgroupNoDeltaTotalsBarrier|MC_WorkgroupNoDeltaValuesBarrier|MC_WorkgroupNoAreaTotalsBarrier|MC_WorkgroupNoAreaValuesBarrier|MC_WorkgroupNoBestBarrier) MODELS+=("$model:fail") ;;
             *) echo "unknown model: $model" >&2; exit 1 ;;
         esac
     done
@@ -61,7 +68,7 @@ for entry in "${MODELS[@]}"; do
 
     set +e
     (cd "$workdir" && "$JAVA" -XX:+UseParallelGC -cp "$TLA2TOOLS_JAR" \
-        tlc2.TLC -workers "$TLC_WORKERS" -deadlock "$model") >"$log" 2>&1
+        tlc2.TLC -workers "$TLC_WORKERS" "$model") >"$log" 2>&1
     status=$?
     set -e
 
