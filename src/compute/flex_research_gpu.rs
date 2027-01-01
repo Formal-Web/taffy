@@ -1,0 +1,382 @@
+//! wgpu batch candidate for CSS Flexbox 9.7 flexible-length research.
+//!
+//! One invocation per flex line runs the same one-pass breakpoint solver as the
+//! CPU candidate (`flex_research::solve_line_onepass`), with lines dispatched in
+//! parallel across the GPU.
+
+use crate::compute::flexbox::research::{FlexItemOutput, FlexLineInput, onepass_supported};
+use std::vec::Vec;
+use wgpu::util::DeviceExt as _;
+
+const OUTPUT_STRIDE_FLOATS: usize = 2;
+const WORKGROUP_SIZE: u32 = 64;
+
+const SHADER: &str = r#"
+@group(0) @binding(0) var<storage, read> items: array<f32>;
+@group(0) @binding(1) var<storage, read> lines: array<f32>;
+@group(0) @binding(2) var<storage, read_write> output: array<f32>;
+@group(0) @binding(3) var<storage, read_write> scratch: array<f32>;
+@group(0) @binding(4) var<storage, read> params: array<f32>;
+
+fn clamp_item(value: f32, lo: f32, hi: f32, has_max: f32) -> f32 {
+    var result = max(value, lo);
+    if (has_max > 0.5) {
+        result = min(result, hi);
+    }
+    return max(result, 0.0);
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
+    let line_index = global_id.x;
+    let line_count = u32(params[0]);
+    if (line_index >= line_count) {
+        return;
+    }
+    let max_points = u32(params[1]);
+    let line_base = line_index * 4u;
+    let start = u32(lines[line_base]);
+    let count = u32(lines[line_base + 1u]);
+    let inner = lines[line_base + 2u];
+    let scratch_base = line_index * max_points;
+
+    var point_len: u32 = 1u;
+    scratch[scratch_base] = 0.0;
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let item_base = (start + i) * 8u;
+        let basis = items[item_base];
+        let grow = items[item_base + 1u];
+        let lo = items[item_base + 2u];
+        let hi = items[item_base + 3u];
+        let has_max = items[item_base + 4u];
+        if (basis < lo) {
+            let point = (lo - basis) / grow;
+            if (point >= 0.0) {
+                scratch[scratch_base + point_len] = point;
+                point_len = point_len + 1u;
+            }
+        }
+        if (has_max > 0.5 && basis < hi) {
+            let point = (hi - basis) / grow;
+            if (point >= 0.0) {
+                scratch[scratch_base + point_len] = point;
+                point_len = point_len + 1u;
+            }
+        }
+    }
+
+    // Insertion sort the breakpoints.
+    for (var i: u32 = 1u; i < point_len; i = i + 1u) {
+        let key = scratch[scratch_base + i];
+        var j = i;
+        loop {
+            if (j == 0u) {
+                break;
+            }
+            let previous = scratch[scratch_base + j - 1u];
+            if (previous <= key) {
+                break;
+            }
+            scratch[scratch_base + j] = previous;
+            j = j - 1u;
+        }
+        scratch[scratch_base + j] = key;
+    }
+
+    var selected = 0.0;
+    var found = false;
+    for (var point_index: u32 = 0u; point_index < point_len; point_index = point_index + 1u) {
+        let candidate = scratch[scratch_base + point_index];
+        var total = 0.0;
+        for (var i: u32 = 0u; i < count; i = i + 1u) {
+            let base = (start + i) * 8u;
+            total = total + clamp_item(
+                items[base] + candidate * items[base + 1u],
+                items[base + 2u],
+                items[base + 3u],
+                items[base + 4u],
+            );
+        }
+        if (total <= inner) {
+            selected = candidate;
+            found = true;
+        } else {
+            break;
+        }
+    }
+    if (!found) {
+        return;
+    }
+
+    var total_at_selected = 0.0;
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let base = (start + i) * 8u;
+        total_at_selected = total_at_selected + clamp_item(
+            items[base] + selected * items[base + 1u],
+            items[base + 2u],
+            items[base + 3u],
+            items[base + 4u],
+        );
+    }
+    let tolerance = max(abs(selected), 1.0) * 1e-5;
+    var sum_grow = 0.0;
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let base = (start + i) * 8u;
+        let basis = items[base];
+        let grow = items[base + 1u];
+        let lo = items[base + 2u];
+        let hi = items[base + 3u];
+        let has_max = items[base + 4u];
+        var above_min = true;
+        if (basis < lo) {
+            let lower_point = (lo - basis) / grow;
+            above_min = selected >= lower_point - tolerance;
+        }
+        var below_max = true;
+        if (has_max > 0.5) {
+            if (basis < hi) {
+                let upper_point = (hi - basis) / grow;
+                below_max = selected < upper_point - tolerance;
+            } else {
+                below_max = false;
+            }
+        }
+        if (above_min && below_max) {
+            sum_grow = sum_grow + grow;
+        }
+    }
+    var lambda = selected;
+    if (sum_grow != 0.0) {
+        lambda = selected + (inner - total_at_selected) / sum_grow;
+    }
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let base = (start + i) * 8u;
+        let resolved_size = clamp_item(
+            items[base] + lambda * items[base + 1u],
+            items[base + 2u],
+            items[base + 3u],
+            items[base + 4u],
+        );
+        let output_base = (start + i) * 2u;
+        output[output_base] = resolved_size;
+        output[output_base + 1u] = resolved_size;
+    }
+}
+"#;
+
+/// A wgpu device and pipeline that solve batches of supported flex lines.
+pub struct GpuFlexSolver {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::ComputePipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+}
+
+impl GpuFlexSolver {
+    /// Create a headless wgpu device and the one-pass compute pipeline.
+    pub fn new() -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .map_err(|error| format!("request_adapter failed: {error}"))?;
+        let (device, queue) = pollster::block_on(
+            adapter.request_device(&wgpu::DeviceDescriptor { label: Some("flex_research_gpu"), ..Default::default() }),
+        )
+        .map_err(|error| format!("request_device failed: {error}"))?;
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("flex_research_gpu_shader"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("flex_research_gpu_bind_group_layout"),
+            entries: &[
+                storage_entry(0, true),
+                storage_entry(1, true),
+                storage_entry(2, false),
+                storage_entry(3, false),
+                storage_entry(4, true),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("flex_research_gpu_pipeline_layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("flex_research_gpu_pipeline"),
+            layout: Some(&pipeline_layout),
+            module: &shader,
+            entry_point: Some("main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+
+        Ok(Self { device, queue, pipeline, bind_group_layout })
+    }
+
+    /// Solve every supported line in `inputs`; unsupported lines return `None`.
+    pub fn solve_batch(&self, inputs: &[FlexLineInput]) -> Vec<Option<Vec<FlexItemOutput>>> {
+        let mut results: Vec<Option<Vec<FlexItemOutput>>> = vec![None; inputs.len()];
+        let mut supported_indices = Vec::new();
+        for (index, input) in inputs.iter().enumerate() {
+            if onepass_supported(input) {
+                supported_indices.push(index);
+            }
+        }
+        if supported_indices.is_empty() {
+            return results;
+        }
+
+        let mut item_data: Vec<f32> = Vec::new();
+        let mut line_data: Vec<f32> = Vec::new();
+        let mut line_item_starts: Vec<(usize, usize)> = Vec::with_capacity(supported_indices.len());
+        let mut total_items = 0usize;
+        let mut max_items = 0usize;
+        for &index in &supported_indices {
+            let line = &inputs[index];
+            let start = total_items;
+            max_items = max_items.max(line.items.len());
+            for item in &line.items {
+                item_data.push(item.flex_basis);
+                item_data.push(item.flex_grow);
+                item_data.push(item.min_main);
+                item_data.push(item.max_main.unwrap_or(0.0));
+                item_data.push(if item.max_main.is_some() { 1.0 } else { 0.0 });
+                item_data.push(0.0);
+                item_data.push(0.0);
+                item_data.push(0.0);
+                total_items += 1;
+            }
+            line_data.push(start as f32);
+            line_data.push(line.items.len() as f32);
+            line_data.push(line.inner_main_size.unwrap_or(0.0));
+            line_data.push(0.0);
+            line_item_starts.push((start, line.items.len()));
+        }
+        let line_count = supported_indices.len();
+        let max_points = max_items * 2 + 1;
+        let params_data = vec![line_count as f32, max_points as f32];
+
+        let item_bytes = f32s_to_bytes(&item_data);
+        let line_bytes = f32s_to_bytes(&line_data);
+        let params_bytes = f32s_to_bytes(&params_data);
+        let output_bytes_len = total_items * OUTPUT_STRIDE_FLOATS * std::mem::size_of::<f32>();
+        let scratch_bytes_len = line_count * max_points * std::mem::size_of::<f32>();
+
+        let items_buffer = self.create_storage_buffer("items", &item_bytes, wgpu::BufferUsages::STORAGE);
+        let lines_buffer = self.create_storage_buffer("lines", &line_bytes, wgpu::BufferUsages::STORAGE);
+        let output_buffer = self.create_storage_buffer(
+            "output",
+            &vec![0u8; output_bytes_len],
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
+        let scratch_buffer =
+            self.create_storage_buffer("scratch", &vec![0u8; scratch_bytes_len], wgpu::BufferUsages::STORAGE);
+        let params_buffer = self.create_storage_buffer("params", &params_bytes, wgpu::BufferUsages::STORAGE);
+
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("flex_research_gpu_bind_group"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                bind_group_entry(0, &items_buffer),
+                bind_group_entry(1, &lines_buffer),
+                bind_group_entry(2, &output_buffer),
+                bind_group_entry(3, &scratch_buffer),
+                bind_group_entry(4, &params_buffer),
+            ],
+        });
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flex_research_gpu_encoder") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("flex_research_gpu_pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups((line_count as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
+        }
+        let staging_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("flex_research_gpu_readback"),
+            size: output_bytes_len as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, output_bytes_len as u64);
+        self.queue.submit([encoder.finish()]);
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        staging_buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("device poll failed");
+        receiver.recv().expect("map_async callback channel closed").expect("output buffer mapping failed");
+        let mapped = {
+            let mapped_range = staging_buffer.slice(..).get_mapped_range().expect("mapped range available");
+            bytes_to_f32s(&mapped_range)
+        };
+        staging_buffer.unmap();
+
+        for (supported_index, &input_index) in supported_indices.iter().enumerate() {
+            let (start, count) = line_item_starts[supported_index];
+            let mut outputs = Vec::with_capacity(count);
+            for offset in 0..count {
+                let output_base = (start + offset) * OUTPUT_STRIDE_FLOATS;
+                outputs.push(FlexItemOutput {
+                    target_main: mapped[output_base],
+                    outer_target_main: mapped[output_base + 1],
+                });
+            }
+            results[input_index] = Some(outputs);
+        }
+        results
+    }
+
+    fn create_storage_buffer(&self, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let size = bytes.len().max(4) as u64;
+        let aligned = size.div_ceil(4) * 4;
+        let mut padded = bytes.to_vec();
+        padded.resize(aligned as usize, 0);
+        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: &padded,
+            usage,
+        })
+    }
+}
+
+fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn bind_group_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+}
+
+fn f32s_to_bytes(values: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(values.len() * 4);
+    for value in values {
+        bytes.extend_from_slice(&value.to_ne_bytes());
+    }
+    bytes
+}
+
+fn bytes_to_f32s(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks_exact(4).map(|chunk| f32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).collect()
+}

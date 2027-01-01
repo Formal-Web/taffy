@@ -187,6 +187,37 @@ TLC runs use `tla2tools.jar` at the TLA+ Toolbox path by default; override with
 temporary directory so TLC state files do not land in the repository; keep
 build/benchmark output under `target/` or a temporary directory.
 
+## Tooling pattern for a subject
+
+The flex subject (`research/flex`) sets up the reusable pattern:
+
+- a Cargo feature gating the candidate solver plus a public research module
+  with shared input/output types, stock and candidate entry points, batch and
+  parallel entry points, and thread-local capture hooks for collecting real
+  Taffy lines during layout;
+- a feature-gated `wgpu` module for GPU batch candidates, with device creation
+  and buffer marshalling inside the harness;
+- an integration test (`tests/research_<subject>.rs`) that runs the TLA+ finite
+  domain, random and fallback differentials, capture, and the GPU batch when its
+  feature is enabled;
+- a cargo example benchmark under `research/<subject>/bench.rs` that captures
+  real lines, prints supported-domain coverage, checks the candidate against
+  stock, and reports per-line/per-item times for stock, sequential candidate,
+  parallel CPU, and GPU roundtrip when enabled.
+
+Two practices from the flex round apply generally:
+
+- **Exact model, floating-point code.** TLA+ checks exact arithmetic, while the
+  implementation runs in `f32`. Breakpoint selection and equality comparisons
+  can flip on rounding differences and change the result by pixels; classify
+  boundary cases with an explicit tolerance and prove the tolerance with the
+  stage differential (the flex one-pass solver needed a breakpoint tolerance
+  before the random differential passed). Document the tolerance used.
+- **Coverage is part of the measurement.** A candidate that handles only a
+  restricted domain adds a fallback branch and may win only on some input
+  shapes. Report the supported fraction of the captured workload, line-length
+  distribution, and both supported-only and mixed-corpus timings.
+
 ## Current subject: Flexbox flexible lengths (`research/flex`)
 
 `Flex.tla` is the reference: CSS Flexbox 9.7, one line, growing case, flex
@@ -194,6 +225,9 @@ factors >= 1, no margins or gaps, lengths scaled by 2520 so every division is
 exact. `FlexParallel.tla` gives each item a thread and switches its two barriers
 with `WaitForViolations` and `WaitForFreezes`; `FlexOnePass.tla` solves with one
 shared lambda instead of iterating rounds.
+
+`research/flex/README.md` describes the candidate implementations, their
+supported domain, correctness checks, and benchmark harness.
 
 Run all checks with `research/flex/verify.sh`. The runner expects `MC_Both` and
 `MC_OnePass` to pass and the two barrier-off configurations to produce a

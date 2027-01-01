@@ -46,6 +46,12 @@ pub use self::block::{BlockContext, BlockFormattingContext, compute_block_align_
 #[cfg(feature = "flexbox")]
 pub use self::flexbox::compute_flexbox_layout;
 
+#[cfg(feature = "research-flex-onepass")]
+pub use self::flexbox::research as flex_research;
+
+#[cfg(feature = "research-flex-gpu")]
+pub mod flex_research_gpu;
+
 #[cfg(feature = "grid")]
 pub use self::grid::compute_grid_layout;
 

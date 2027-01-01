@@ -22,6 +22,8 @@ slotmap = { version = "1.0.6", default-features = false, optional = true }
 rustc-hash = { version = "2", default-features = false, optional = true }
 smallvec = { version = "1.13", default-features = false, optional = true }
 cssparser = { version = "0.38.0", default-features = false, optional = true }
+wgpu = { version = "30", optional = true }
+pollster = { version = "0.4", optional = true }
 
 [package.metadata.docs.rs]
 # To test all the documentation related features, run:
@@ -89,6 +91,10 @@ alloc = []
 debug = ["std"]
 ## Internal feature for profiling
 profile = ["std"]
+## Enables the flexbox flexible-lengths research harness and the one-pass candidate solver.
+research-flex-onepass = ["flexbox", "std"]
+## Enables the wgpu batch candidate for flexible-length research.
+research-flex-gpu = ["research-flex-onepass", "dep:wgpu", "dep:pollster"]
 
 [dev-dependencies]
 serde_json = "1.0.93"
@@ -111,6 +117,11 @@ harness = false
 name = "basic"
 # This causes all the examples to be scraped for documentation, not just the basic example
 doc-scrape-examples = true
+
+[[example]]
+name = "flex_research_bench"
+path = "research/flex/bench.rs"
+required-features = ["research-flex-onepass"]
 
 [workspace]
 members = [
