@@ -23,9 +23,11 @@ written report to the user, not just a code change.
   gates both the code and any GPU dependency so normal builds and tests are
   unaffected.
 - Correctness comes before speed. A candidate must pass the existing Taffy
-  tests and a differential check against the stock implementation. If it only
-  handles a subset of inputs, it must declare that subset, fall back to stock
-  outside it, and have both paths tested.
+  tests and a differential check against the stock implementation. The stock
+  implementation of the same stage is the fine-grained correctness baseline
+  for arbitrary inputs; the TLA+ model is the exact baseline over its finite
+  domain. If a candidate only handles a subset of inputs, it must declare that
+  subset, fall back to stock outside it, and have both paths tested.
 - Model behavior and execution shape in TLA+ before trusting the
   implementation. The base model is the contract; each optimization is a
   refinement checked against it.
@@ -41,10 +43,37 @@ performance on that path (per-node layout cache, `RunMode` / `RequestedAxis`
 short-circuits, rounding config, optional Cargo features) so a refinement
 improves on the real path rather than a simplified copy.
 
-### 2. Write the base TLA+ model
+### 2. Check Taffy's existing tests and deviations
 
-Model the algorithm closely from the CSS specification and the Taffy
-implementation. State the input domain and every restriction explicitly (for
+Taffy's standard correctness suite is the regression baseline for every
+change:
+
+- `tests/xml.rs` runs XML fixtures generated from the HTML pages in
+  `test_fixtures/`. `scripts/gentest` renders each fixture in Chrome (four
+  variants: border-box/content-box and LTR/RTL) and records Chrome's layout
+  geometry as the expectation. Tests compare node positions/sizes (and optional
+  scroll/grid-track values) with a 0.1 px tolerance. The generated XML and test
+  functions are committed, so running the suite needs no browser; regenerate
+  with `just gentest` (or `just getchrome` for the browser download).
+- `tests/hand_written/` holds exact assertions for Taffy-specific behaviour that
+  Chrome fixtures do not pin down (caching/measure call counts, rounding,
+  relayout, min/max overrides, baselines, overflow, serde, and so on).
+- `tests/common/` provides the shared `TestNodeContext` and measure helpers.
+- `docs/spec-deviations.md` records where Taffy deliberately matches browser
+  behaviour instead of the CSS spec. Read the subject's section before modeling
+  the base spec or deriving test expectations from the specification.
+
+These tests check whole-layout results against browser output with a
+tolerance, so they catch visible regressions but are not a fine-grained oracle
+for one algorithm stage: two implementations can produce different intermediate
+item sizes and still pass if later stages or the 0.1 px tolerance hide it. The
+fine-grained oracle is the differential check against stock Taffy described in
+step 3c.
+
+### 3. Write the base TLA+ model
+
+Model the algorithm closely from the CSS specification, `docs/spec-deviations.md`,
+and the Taffy implementation. State the input domain and every restriction explicitly (for
 example grow-only, flex factors >= 1, no margins or gaps, lengths scaled by
 2520 so division is exact). Put the model in `research/<subject>/`.
 
@@ -54,7 +83,7 @@ must fail it. Keep the model boundary aligned with the code seam chosen in
 step 1 so the refinement proves equivalence on the code path being replaced,
 not on a narrower case.
 
-### 3. Optimization loop
+### 4. Optimization loop
 
 Repeat for each candidate idea:
 
@@ -83,17 +112,29 @@ the harness. Include the cost of converting to the candidate's data layout and
 back in at least one reported measurement, alongside the isolated kernel time,
 so the shape of the win is visible.
 
-#### c. Verify correctness
+#### c. Check the candidate against the correctness baselines
 
-- Run the full Taffy test suite with default features and with the candidate
-  feature enabled.
-- Add a differential test comparing candidate output to stock output on random
-  inputs and on captured real inputs; define and document the `f32` tolerance
-  or exactness rule.
-- Check the candidate against the TLA+ model's finite domain directly in Rust
-  where practical.
-- Test the fallback path and unsupported-input behavior explicitly if the
-  candidate covers only part of the domain.
+Run these checks in order; each covers a gap the others leave:
+
+1. **TLA+ equivalence.** TLC must find the refinement equal to the base model
+   over its finite domain, with the negative control failing as expected.
+2. **Stage differential against stock Taffy.** A test calls stock and candidate
+   on the same inputs in the same build/process and compares every output field
+   (the line's item sizes and any state the stage returns), not the final layout
+   tree. Run it on:
+   - every input in the TLA+ model's finite domain (exact-integer scaling),
+   - random `f32` inputs covering the implementation's full value range,
+   - captured real inputs from Taffy runs.
+   Define and document the comparison rule: exact where arithmetic is exact,
+   otherwise an explicit tolerance and tie-breaking rule for `f32`.
+3. **Unsupported-input fallback.** If the candidate handles only a subset of
+   inputs, test that the fallback selects stock outside it and that both paths
+   agree at the boundary.
+4. **Taffy regression suite.** Run `cargo test --tests` with default features
+   and with the candidate feature enabled (including the feature combinations
+   the target consumer uses). All XML and hand-written tests must pass. This
+   confirms the change does not alter final layouts beyond the fixture
+   tolerances; it does not replace the stage differential.
 
 #### d. Measure
 
@@ -113,7 +154,7 @@ microbenchmarks are not the only evidence. Do not spend the task optimizing
 whole-layout latency; record enough about the candidate's batch size, data
 layout, and transfer cost for a later integration decision.
 
-### 4. Report
+### 5. Report
 
 End the task with a report to the user containing:
 
@@ -121,7 +162,8 @@ End the task with a report to the user containing:
 - path to the base and refinement TLA+ modules, what the model covers and
   leaves out, and the TLC results including negative controls,
 - implementation path and the Cargo feature name,
-- correctness evidence (which suites and differential tests pass),
+- correctness evidence: TLA+ equivalence, stage differential (domains and
+  tolerance rule), fallback tests, and the Taffy suite runs,
 - benchmark table comparing stock and each candidate on identical inputs,
   with the cost breakdown and limitations,
 - a short statement of what a win requires from an integrator (data layout,

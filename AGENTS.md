@@ -15,5 +15,10 @@ before starting a research task.
   and benchmarks.
 - Model the base algorithm and each optimization refinement in TLA+, and confirm
   the refinement against the base model with TLC before reporting results.
+- Check every candidate against its stage-level correctness baseline: exact TLA+
+  equivalence, a differential test against stock Taffy on the same inputs (the
+  TLA+ finite domain, random inputs, and captured workloads), any fallback
+  path, and the Taffy XML/hand-written test suite. The Taffy regression suite does not
+  replace the stage differential.
 - Report correctness and benchmark results to the user at the end of the task,
   including the candidate's data-layout, batch-size, and transfer-cost shape.
