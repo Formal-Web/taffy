@@ -226,6 +226,11 @@ Two practices from the flex round apply generally:
   `flexbox_balance`, `debug`, `profile`, rounding), and existing benches before
   adding a candidate. Reuse their helpers and record which path the candidate
   is actually replacing.
+- **Pick algorithms that scale.** Do not use O(n^2) per-line scans or insertion
+  sorts for the reference implementation; the flex breakpoint scan became an
+  O(n log n) event sweep on CPU and a heap-sort/sweep shader on GPU, and the
+  test suite includes 65-200 item lines to exercise the heap paths. Keep a
+  small-line fast path only if it is equivalent and tested.
 
 ## Current subject: Flexbox flexible lengths (`research/flex`)
 

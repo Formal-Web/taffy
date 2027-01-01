@@ -12,7 +12,9 @@ Subject: CSS Flexbox 1 §9.7 *Resolving Flexible Lengths*, implemented by
   wrong layout, so the model detects the races the schedule can have.
 - `FlexOnePass.tla` — one-pass candidate: each final size is
   `clamp(basis + lambda * grow, min, max)` for one shared lambda, found from the
-  line's breakpoints.
+  line's breakpoints. The implementations evaluate the breakpoints with an
+  O(n log n) event sweep (sorting slope-change events) rather than rescanning the
+  whole line at each breakpoint.
 
 Run `./verify.sh` for all four configurations; `./verify.sh MC_OnePass` runs one.
 
@@ -26,9 +28,9 @@ default.
   entry points). When enabled, `resolve_flexible_lengths` calls the one-pass
   solver for lines in its supported domain and falls back to stock otherwise.
 - `research-flex-gpu` — adds `compute::flex_research_gpu::GpuFlexSolver`, a
-  `wgpu` compute pipeline that runs the same one-pass solver for batches of
-  supported lines (one invocation per line), plus the CPU fallback result shape
-  for unsupported lines.
+  `wgpu` compute pipeline that runs the same one-pass event-sweep solver for
+  batches of supported lines (one invocation per line, heap-sorted event
+  scratch), plus the CPU fallback result shape for unsupported lines.
 
 Supported domain for the one-pass solver (other lines fall back to stock):
 growing lines with no margins or gaps, all flex grow factors >= 1, finite
@@ -94,12 +96,11 @@ cargo run --release --features research-flex-gpu    --example flex_research_benc
 The bench captures lines from randomly generated Taffy flex trees, checks the
 candidate against stock, and reports per-line and per-item times for stock,
 one-pass sequential, one-pass parallel across lines, and (with the GPU feature)
-the GPU batch including upload, dispatch, and readback. Current measurements
-show the one-pass solver only wins on long lines (around 1.2x sequential at
-100 items/line) and loses on short lines because sorting breakpoints and
-dispatch cost dominate; parallel CPU across lines wins on all tested sizes.
-The GPU report uses timestamp queries around the compute pass only, excluding
-upload/readback/marshalling: the kernel is about 6.2x and 4.4x faster than
-stock on captured and 4-item lines, and about 1.2x on 100-item lines, where the
-O(n^2) breakpoint scan in the shader offsets the GPU parallelism; a sweep/prefix
-formulation is the next kernel improvement.
+the GPU batch including upload, dispatch, and readback. Latest measurements: the event-sweep CPU candidate is about even on captured
+short lines (0.99x) and 1.5x on 100-item lines; parallel CPU across lines is
+about 1.7x on captured supported lines and 6.3x on 100-item lines. The GPU
+report uses timestamp queries around the compute pass only, excluding
+upload/readback/marshalling: after switching from per-breakpoint rescanning and
+insertion sort to the heap-sorted event sweep, the kernel is about 10x faster
+than stock on captured supported lines (10.8 ns/line), 12x on 4-item lines
+(9.9 ns/line), and 3.95x on 100-item lines (1047 ns/line).

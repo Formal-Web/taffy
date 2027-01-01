@@ -232,6 +232,21 @@ fn random_f32_differential_on_domain_and_general_inputs() {
 }
 
 #[test]
+fn large_lines_cover_heap_and_sweep_paths() {
+    let mut rng = Rng(0xfeed_beef_1234_5678);
+    for item_count in [1usize, 3, 16, 64, 65, 100, 200] {
+        let input = line_in_domain(item_count, item_count % 2 == 0);
+        assert!(onepass_supported(&input));
+        assert_line_research_matches_stock(&input, &format!("large line ({item_count} items)"));
+    }
+    for _ in 0..20 {
+        let item_count = 65 + rng.below(150);
+        let input = line_in_domain(item_count, rng.below(2) == 0);
+        assert_line_research_matches_stock(&input, &format!("random large line ({item_count} items)"));
+    }
+}
+
+#[test]
 fn fallback_inputs_use_stock_exactly() {
     let cases = [
         // Gap disqualifies the candidate.
@@ -341,6 +356,7 @@ fn gpu_batch_matches_stock_on_supported_lines() {
         }
     };
     let mut inputs: Vec<_> = (0..64).map(|index| line_in_domain(1 + (index % 8), index % 2 == 0)).collect();
+    let large_input = line_in_domain(100, true);
     // Add one unsupported line to check the per-line fallback result shape.
     inputs.push(FlexLineInput {
         dir: FlexDirection::Row,
@@ -359,4 +375,8 @@ fn gpu_batch_matches_stock_on_supported_lines() {
             assert!(output.is_none(), "unsupported line {index} should return None");
         }
     }
+    let large_output = solver.solve_batch(std::slice::from_ref(&large_input));
+    let actual = large_output[0].as_ref().expect("large supported line should produce GPU output");
+    let expected = solve_line_stock(&large_input);
+    assert_output_close(actual, &expected, "GPU large line (100 items)");
 }

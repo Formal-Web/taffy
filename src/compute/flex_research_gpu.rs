@@ -26,6 +26,63 @@ fn clamp_item(value: f32, lo: f32, hi: f32, has_max: f32) -> f32 {
     return max(result, 0.0);
 }
 
+fn event_position(base: u32, index: u32) -> f32 {
+    return scratch[base + index * 2u];
+}
+
+fn swap_events(base: u32, left: u32, right: u32) {
+    let left_position = scratch[base + left * 2u];
+    let left_delta = scratch[base + left * 2u + 1u];
+    let right_position = scratch[base + right * 2u];
+    let right_delta = scratch[base + right * 2u + 1u];
+    scratch[base + left * 2u] = right_position;
+    scratch[base + left * 2u + 1u] = right_delta;
+    scratch[base + right * 2u] = left_position;
+    scratch[base + right * 2u + 1u] = left_delta;
+}
+
+fn sift_down(base: u32, len: u32, start: u32) {
+    var root = start;
+    loop {
+        let child = root * 2u + 1u;
+        if (child >= len) {
+            break;
+        }
+        var swap_index = root;
+        if (event_position(base, swap_index) < event_position(base, child)) {
+            swap_index = child;
+        }
+        if (child + 1u < len && event_position(base, swap_index) < event_position(base, child + 1u)) {
+            swap_index = child + 1u;
+        }
+        if (swap_index == root) {
+            break;
+        }
+        swap_events(base, root, swap_index);
+        root = swap_index;
+    }
+}
+
+fn heap_sort_events(base: u32, len: u32) {
+    var start = len / 2u;
+    loop {
+        if (start == 0u) {
+            break;
+        }
+        start = start - 1u;
+        sift_down(base, len, start);
+    }
+    var end = len;
+    loop {
+        if (end <= 1u) {
+            break;
+        }
+        end = end - 1u;
+        swap_events(base, 0u, end);
+        sift_down(base, end, 0u);
+    }
+}
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let line_index = global_id.x;
@@ -33,93 +90,17 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     if (line_index >= line_count) {
         return;
     }
-    let max_points = u32(params[1]);
+    let max_events = u32(params[1]);
     let line_base = line_index * 4u;
     let start = u32(lines[line_base]);
     let count = u32(lines[line_base + 1u]);
     let inner = lines[line_base + 2u];
-    let scratch_base = line_index * max_points;
+    let event_base = line_index * max_events * 2u;
 
-    var point_len: u32 = 1u;
-    scratch[scratch_base] = 0.0;
-    for (var i: u32 = 0u; i < count; i = i + 1u) {
-        let item_base = (start + i) * 8u;
-        let basis = items[item_base];
-        let grow = items[item_base + 1u];
-        let lo = items[item_base + 2u];
-        let hi = items[item_base + 3u];
-        let has_max = items[item_base + 4u];
-        if (basis < lo) {
-            let point = (lo - basis) / grow;
-            if (point >= 0.0) {
-                scratch[scratch_base + point_len] = point;
-                point_len = point_len + 1u;
-            }
-        }
-        if (has_max > 0.5 && basis < hi) {
-            let point = (hi - basis) / grow;
-            if (point >= 0.0) {
-                scratch[scratch_base + point_len] = point;
-                point_len = point_len + 1u;
-            }
-        }
-    }
-
-    // Insertion sort the breakpoints.
-    for (var i: u32 = 1u; i < point_len; i = i + 1u) {
-        let key = scratch[scratch_base + i];
-        var j = i;
-        loop {
-            if (j == 0u) {
-                break;
-            }
-            let previous = scratch[scratch_base + j - 1u];
-            if (previous <= key) {
-                break;
-            }
-            scratch[scratch_base + j] = previous;
-            j = j - 1u;
-        }
-        scratch[scratch_base + j] = key;
-    }
-
-    var selected = 0.0;
-    var found = false;
-    for (var point_index: u32 = 0u; point_index < point_len; point_index = point_index + 1u) {
-        let candidate = scratch[scratch_base + point_index];
-        var total = 0.0;
-        for (var i: u32 = 0u; i < count; i = i + 1u) {
-            let base = (start + i) * 8u;
-            total = total + clamp_item(
-                items[base] + candidate * items[base + 1u],
-                items[base + 2u],
-                items[base + 3u],
-                items[base + 4u],
-            );
-        }
-        if (total <= inner) {
-            selected = candidate;
-            found = true;
-        } else {
-            break;
-        }
-    }
-    if (!found) {
-        return;
-    }
-
-    var total_at_selected = 0.0;
-    for (var i: u32 = 0u; i < count; i = i + 1u) {
-        let base = (start + i) * 8u;
-        total_at_selected = total_at_selected + clamp_item(
-            items[base] + selected * items[base + 1u],
-            items[base + 2u],
-            items[base + 3u],
-            items[base + 4u],
-        );
-    }
-    let tolerance = max(abs(selected), 1.0) * 1e-5;
-    var sum_grow = 0.0;
+    var initial_total = 0.0;
+    var initial_slope = 0.0;
+    var total_grow = 0.0;
+    var event_len = 0u;
     for (var i: u32 = 0u; i < count; i = i + 1u) {
         let base = (start + i) * 8u;
         let basis = items[base];
@@ -127,28 +108,90 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         let lo = items[base + 2u];
         let hi = items[base + 3u];
         let has_max = items[base + 4u];
-        var above_min = true;
-        if (basis < lo) {
-            let lower_point = (lo - basis) / grow;
-            above_min = selected >= lower_point - tolerance;
+        total_grow = total_grow + grow;
+        initial_total = initial_total + clamp_item(basis, lo, hi, has_max);
+        var below_max_at_zero = true;
+        if (has_max > 0.5 && basis >= hi) {
+            below_max_at_zero = false;
         }
-        var below_max = true;
-        if (has_max > 0.5) {
-            if (basis < hi) {
-                let upper_point = (hi - basis) / grow;
-                below_max = selected < upper_point - tolerance;
-            } else {
-                below_max = false;
+        if (basis >= lo && below_max_at_zero) {
+            initial_slope = initial_slope + grow;
+        }
+        if (basis < lo) {
+            let position = (lo - basis) / grow;
+            if (position >= 0.0) {
+                scratch[event_base + event_len * 2u] = position;
+                scratch[event_base + event_len * 2u + 1u] = grow;
+                event_len = event_len + 1u;
             }
         }
-        if (above_min && below_max) {
-            sum_grow = sum_grow + grow;
+        if (has_max > 0.5 && basis < hi) {
+            let position = (hi - basis) / grow;
+            if (position >= 0.0) {
+                scratch[event_base + event_len * 2u] = position;
+                scratch[event_base + event_len * 2u + 1u] = -grow;
+                event_len = event_len + 1u;
+            }
         }
     }
-    var lambda = selected;
-    if (sum_grow != 0.0) {
-        lambda = selected + (inner - total_at_selected) / sum_grow;
+
+    heap_sort_events(event_base, event_len);
+
+    var previous_position = 0.0;
+    var current_total = initial_total;
+    var current_slope = initial_slope;
+    var selected = 0.0;
+    var selected_total = initial_total;
+    var selected_slope = initial_slope;
+    var event_index = 0u;
+    var lambda = 0.0;
+    var resolved = false;
+    loop {
+        if (event_index >= event_len) {
+            break;
+        }
+        let position = scratch[event_base + event_index * 2u];
+        let total_at_position = current_total + current_slope * (position - previous_position);
+        var slope_delta = 0.0;
+        loop {
+            if (event_index >= event_len) {
+                break;
+            }
+            let next_position = scratch[event_base + event_index * 2u];
+            if (next_position != position) {
+                break;
+            }
+            slope_delta = slope_delta + scratch[event_base + event_index * 2u + 1u];
+            event_index = event_index + 1u;
+        }
+        let slope_after = current_slope + slope_delta;
+        if (total_at_position <= inner) {
+            selected = position;
+            selected_total = total_at_position;
+            selected_slope = slope_after;
+            current_total = total_at_position;
+            current_slope = slope_after;
+            previous_position = position;
+        } else {
+            let slope_epsilon = 1e-4 * (1.0 + total_grow);
+            if (current_slope > slope_epsilon) {
+                lambda = previous_position + (inner - current_total) / current_slope;
+            } else {
+                lambda = previous_position;
+            }
+            resolved = true;
+            break;
+        }
     }
+    if (!resolved) {
+        let slope_epsilon = 1e-4 * (1.0 + total_grow);
+        if (abs(selected_slope) > slope_epsilon) {
+            lambda = selected + (inner - selected_total) / selected_slope;
+        } else {
+            lambda = selected;
+        }
+    }
+
     for (var i: u32 = 0u; i < count; i = i + 1u) {
         let base = (start + i) * 8u;
         let resolved_size = clamp_item(
@@ -291,14 +334,14 @@ impl GpuFlexSolver {
             line_item_starts.push((start, line.items.len()));
         }
         let line_count = supported_indices.len();
-        let max_points = max_items * 2 + 1;
-        let params_data = vec![line_count as f32, max_points as f32];
+        let max_events = max_items * 2;
+        let params_data = vec![line_count as f32, max_events as f32];
 
         let item_bytes = f32s_to_bytes(&item_data);
         let line_bytes = f32s_to_bytes(&line_data);
         let params_bytes = f32s_to_bytes(&params_data);
         let output_bytes_len = total_items * OUTPUT_STRIDE_FLOATS * std::mem::size_of::<f32>();
-        let scratch_bytes_len = line_count * max_points * std::mem::size_of::<f32>();
+        let scratch_bytes_len = line_count * max_events * 2 * std::mem::size_of::<f32>();
 
         let items_buffer = self.create_storage_buffer("items", &item_bytes, wgpu::BufferUsages::STORAGE);
         let lines_buffer = self.create_storage_buffer("lines", &line_bytes, wgpu::BufferUsages::STORAGE);

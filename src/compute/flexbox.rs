@@ -3973,89 +3973,109 @@ pub mod research {
         true
     }
 
-    /// Collect the breakpoints at which an item reaches its min or max size.
-    fn fill_breakpoints(items: &[FlexItem], dir: FlexDirection, out: &mut [f32]) -> usize {
-        let mut len = 0;
-        out[len] = 0.0;
-        len += 1;
-        for item in items.iter() {
-            let basis = item.flex_basis;
-            let grow = item.flex_grow;
-            let lo = item.resolved_minimum_main_size;
-            if basis < lo {
-                let point = (lo - basis) / grow;
-                if point.is_finite() && point >= 0.0 {
-                    out[len] = point;
-                    len += 1;
-                }
-            }
-            if let Some(hi) = item.max_size.main(dir)
-                && basis < hi
-            {
-                let point = (hi - basis) / grow;
-                if point.is_finite() && point >= 0.0 {
-                    out[len] = point;
-                    len += 1;
-                }
-            }
-        }
-        len
+    /// A breakpoint at which the line's total size slope changes.
+    #[derive(Clone, Copy)]
+    struct BreakpointEvent {
+        /// The lambda value at which the event occurs.
+        position: f32,
+        /// The change in total size slope at this breakpoint.
+        slope_delta: f32,
     }
 
-    /// Pick the largest fitting breakpoint and solve for the shared growth lambda.
-    fn select_lambda(
-        items: &[FlexItem],
-        dir: FlexDirection,
-        inner_main_size: f32,
-        breakpoints: &mut [f32],
-    ) -> Option<f32> {
-        breakpoints.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    /// Capacity of the stack event buffer for small lines.
+    const STACK_EVENT_CAPACITY: usize = 128;
 
-        let total_at = |lambda: f32| -> f32 {
-            items.iter().map(|item| clamp_main(item.flex_basis + lambda * item.flex_grow, item, dir)).sum::<f32>()
-        };
-
-        let mut selected = 0.0f32;
-        let mut found = false;
-        for &breakpoint in breakpoints.iter() {
-            let total = total_at(breakpoint);
-            if total <= inner_main_size {
-                selected = breakpoint;
-                found = true;
-            } else {
-                break;
-            }
-        }
-        if !found {
-            return None;
-        }
-
-        let total_at_selected = total_at(selected);
-        let breakpoint_tolerance = selected.abs().max(1.0) * 1e-5;
-        let mut sum_grow = 0.0f32;
+    /// Collect the line's initial total/slope and the breakpoint events.
+    ///
+    /// Returns `(initial_total, initial_slope, total_grow, event_count)`. The caller
+    /// provides an output slice of at least `2 * items.len()` events.
+    fn collect_events(items: &[FlexItem], dir: FlexDirection, out: &mut [BreakpointEvent]) -> (f32, f32, f32, usize) {
+        let mut initial_total = 0.0f32;
+        let mut initial_slope = 0.0f32;
+        let mut total_grow = 0.0f32;
+        let mut len = 0usize;
         for item in items.iter() {
             let basis = item.flex_basis;
             let grow = item.flex_grow;
             let lo = item.resolved_minimum_main_size;
-            let above_min = if basis >= lo {
-                true
-            } else {
-                let lower_point = (lo - basis) / grow;
-                selected >= lower_point - breakpoint_tolerance
-            };
-            let below_max = match item.max_size.main(dir) {
-                Some(hi) if basis < hi => {
-                    let upper_point = (hi - basis) / grow;
-                    selected < upper_point - breakpoint_tolerance
+            let hi = item.max_size.main(dir);
+            total_grow += grow;
+            initial_total += clamp_main(basis, item, dir);
+            let below_max_at_zero = hi.map_or(true, |hi_value| basis < hi_value);
+            if basis >= lo && below_max_at_zero {
+                initial_slope += grow;
+            }
+            if basis < lo {
+                let position = (lo - basis) / grow;
+                if position.is_finite() && position >= 0.0 {
+                    out[len] = BreakpointEvent { position, slope_delta: grow };
+                    len += 1;
                 }
-                Some(_) => false,
-                None => true,
-            };
-            if above_min && below_max {
-                sum_grow += grow;
+            }
+            if let Some(hi_value) = hi
+                && basis < hi_value
+            {
+                let position = (hi_value - basis) / grow;
+                if position.is_finite() && position >= 0.0 {
+                    out[len] = BreakpointEvent { position, slope_delta: -grow };
+                    len += 1;
+                }
             }
         }
-        if sum_grow == 0.0 { Some(selected) } else { Some(selected + (inner_main_size - total_at_selected) / sum_grow) }
+        (initial_total, initial_slope, total_grow, len)
+    }
+
+    /// Sweep the sorted breakpoint events to find the largest fitting breakpoint
+    /// and solve for the shared growth lambda in O(n log n) time.
+    fn select_lambda(
+        inner_main_size: f32,
+        initial_total: f32,
+        initial_slope: f32,
+        total_grow: f32,
+        events: &mut [BreakpointEvent],
+    ) -> Option<f32> {
+        events.sort_by(|left, right| left.position.partial_cmp(&right.position).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut previous_position = 0.0f32;
+        let mut current_total = initial_total;
+        let mut current_slope = initial_slope;
+        let mut selected = 0.0f32;
+        let mut selected_total = initial_total;
+        let mut selected_slope = initial_slope;
+
+        let mut event_index = 0usize;
+        while event_index < events.len() {
+            let position = events[event_index].position;
+            let total_at_position = current_total + current_slope * (position - previous_position);
+            let mut slope_delta = 0.0f32;
+            while event_index < events.len() && events[event_index].position == position {
+                slope_delta += events[event_index].slope_delta;
+                event_index += 1;
+            }
+            let slope_after = current_slope + slope_delta;
+            if total_at_position <= inner_main_size {
+                selected = position;
+                selected_total = total_at_position;
+                selected_slope = slope_after;
+                current_total = total_at_position;
+                current_slope = slope_after;
+                previous_position = position;
+            } else {
+                let slope_epsilon = 1e-4 * (1.0 + total_grow);
+                return Some(if current_slope > slope_epsilon {
+                    previous_position + (inner_main_size - current_total) / current_slope
+                } else {
+                    previous_position
+                });
+            }
+        }
+
+        let slope_epsilon = 1e-4 * (1.0 + total_grow);
+        Some(if selected_slope.abs() <= slope_epsilon {
+            selected
+        } else {
+            selected + (inner_main_size - selected_total) / selected_slope
+        })
     }
 
     /// One-pass candidate solver derived from `FlexOnePass.tla`.
@@ -4066,19 +4086,19 @@ pub mod research {
         let dir = constants.dir;
         let inner_main_size = constants.node_inner_size.main(dir).unwrap_or(0.0);
         let items: &[FlexItem] = line.items;
-        let max_points = items.len() * 2 + 1;
+        let max_events = items.len() * 2;
 
-        let lambda = if max_points <= 129 {
-            let mut stack_points = [0.0f32; 129];
-            let len = fill_breakpoints(items, dir, &mut stack_points);
-            match select_lambda(items, dir, inner_main_size, &mut stack_points[..len]) {
+        let lambda = if max_events <= STACK_EVENT_CAPACITY {
+            let mut stack_events = [BreakpointEvent { position: 0.0, slope_delta: 0.0 }; STACK_EVENT_CAPACITY];
+            let (initial_total, initial_slope, total_grow, len) = collect_events(items, dir, &mut stack_events);
+            match select_lambda(inner_main_size, initial_total, initial_slope, total_grow, &mut stack_events[..len]) {
                 Some(lambda) => lambda,
                 None => return false,
             }
         } else {
-            let mut heap_points = vec![0.0f32; max_points];
-            let len = fill_breakpoints(items, dir, &mut heap_points);
-            match select_lambda(items, dir, inner_main_size, &mut heap_points[..len]) {
+            let mut heap_events = vec![BreakpointEvent { position: 0.0, slope_delta: 0.0 }; max_events];
+            let (initial_total, initial_slope, total_grow, len) = collect_events(items, dir, &mut heap_events);
+            match select_lambda(inner_main_size, initial_total, initial_slope, total_grow, &mut heap_events[..len]) {
                 Some(lambda) => lambda,
                 None => return false,
             }
