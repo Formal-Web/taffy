@@ -12,11 +12,27 @@ Subject: CSS Flexbox 1 §9.7 *Resolving Flexible Lengths*, implemented by
   wrong layout, so the model detects the races the schedule can have.
 - `FlexOnePass.tla` — one-pass candidate: each final size is
   `clamp(basis + lambda * grow, min, max)` for one shared lambda, found from the
-  line's breakpoints. The implementations evaluate the breakpoints with an
-  O(n log n) event sweep (sorting slope-change events) rather than rescanning the
-  whole line at each breakpoint.
+  line's breakpoints.
+- `FlexSweep.tla` — the event-sweep refinement used by the CPU and serial GPU
+  kernels: sorted slope-change events, grouped equal positions, piecewise-linear
+  total/slope sweep, checked against `Reference` on the same exact domain.
+- `FlexWorkgroup.tla` — reduced model of the workgroup-per-line GPU kernel
+  (2 lanes, 2 items, 4 event slots, 3 bitonic stages, 2 block slots per lane)
+  with a switch for every barrier (`WaitForInit`, `WaitForEvents`,
+  `WaitForReduce`, `WaitForSort`, `WaitForDeltaTotals`, `WaitForDeltaValues`,
+  `WaitForAreaTotals`, `WaitForAreaValues`, `WaitForBest`). It models the
+  parallel event writes through (atomic) slots, bitonic sort stages, block
+  prefix scans, atomic-max selection, and per-lane local copies. The model uses
+  a fixed 4-slot sort network; the shader pads to the next power of two for
+  shorter lines, which is equivalent with fewer barriers, and the shader's
+  128-item cap and `Auto` dispatch threshold are host-side choices outside the
+  model.
 
-Run `./verify.sh` for all four configurations; `./verify.sh MC_OnePass` runs one.
+Run `./verify.sh` for all configurations; `./verify.sh MC_OnePass` runs one.
+`MC_Workgroup` passes with every barrier on; `MC_WorkgroupNoInitBarrier`,
+`MC_WorkgroupNoEventBarrier`, `MC_WorkgroupNoSortBarrier`, and
+`MC_WorkgroupNoBestBarrier` are the negative controls that must report a
+`SameAsReference` violation.
 
 ## Candidate implementations
 
@@ -34,9 +50,11 @@ default.
   - `WorkgroupPerLine` — one workgroup of 64 lanes per line generates events in
     parallel, runs a shared-memory bitonic sort, block prefix scans for slope
     and area, and an atomic max to pick the fitting breakpoint; handles up to
-    128 items per line (256 events).
+    128 items per line (256 events);
   `Auto` dispatches workgroup-per-line when every line has 80..=128 items and
   serial-per-line otherwise. Lines outside the one-pass domain return `None`.
+  The workgroup phases and their barriers are modeled by `FlexWorkgroup.tla`;
+  the event sweep shared by CPU and serial GPU is modeled by `FlexSweep.tla`.
 
 Supported domain for the one-pass solver (other lines fall back to stock):
 growing lines with no margins or gaps, all flex grow factors >= 1, finite
@@ -87,18 +105,15 @@ On the prepared-core compute comparison the GPU kernels currently beat the
 8-thread CPU core at every measured line length (roughly 2-3x at 4 items and
 ~1.2-1.4x at 100 items), after excluding upload/readback and host marshalling on
 the GPU side and excluding preparation/allocations/thread setup on the CPU
-side. That makes the GPU path the leading kernel candidate, while CPU parallel
-remains the candidate that fits content-side integration without crossing a
-process boundary.
+side. Research now focuses on the GPU path; CPU work remains the baseline and
+fallback.
 
 Open GPU work: split mixed-line batches so short lines stay on serial-per-line
 and long lines use workgroup-per-line; extend the workgroup kernel past 128
 items without falling back to serial; reduce the bitonic-sort barrier count or
-replace it with a shorter scan/sort; and test larger batches and more GPU
-backends. Open CPU work: keep an in-place `FlexLine` solver with reusable
-scratch and measure real damaged-layout batches. The integration boundary still
-decides which process runs the winner; the GPU compute numbers are the right
-comparison if layout eventually runs where the data already lives.
+replace it with a shorter scan/sort; test larger batches and more GPU backends;
+and feed the kernels into the cross-algorithm wave/batch arena described in
+`research/README.md`.
 
 ## Correctness checks
 

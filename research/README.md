@@ -16,8 +16,10 @@ written report to the user, not just a code change.
   layout passes or worry about end-to-end layout latency. A GPU candidate may
   pay a dispatch and transfer roundtrip per call; that cost is measured and
   reported, but it is not a reason to reject the candidate during research.
-- Any candidate direction is allowed: parallel CPU (threads, SIMD), a different
-  algorithm or data layout, or GPU compute via `wgpu`.
+- Focus new optimization work on GPU compute kernels via `wgpu`. CPU code is
+  the correctness baseline and the production fallback; a CPU candidate is
+  still kept when it measures a parallel formulation that transfers to the
+  GPU, but CPU-only wins are no longer the research target.
 - The stock implementation remains the default. Every candidate is implemented
   behind a Cargo feature (for example `research-flex-onepass`), and the feature
   gates both the code and any GPU dependency so normal builds and tests are
@@ -95,7 +97,11 @@ control state, shared/private memory, phases, barriers, scans, and batching.
 The refinement must prove observable equivalence with the base reference over
 its finite input domain. Add a negative control where a required
 synchronization point is removed and confirm TLC reports the violation, so the
-model is known to catch the failure mode the schedule can have.
+model is known to catch the failure mode the schedule can have. Keep a switch
+per synchronization point in the model and a negative control per barrier
+class, and update the module whenever the implementation adds a phase, barrier,
+sort/scan stage, or shared-memory structure; a model that only proves an older
+serial formulation is stale.
 
 #### b. Implement it in Taffy behind a feature flag
 
@@ -168,6 +174,62 @@ End the task with a report to the user containing:
   with the cost breakdown and limitations,
 - a short statement of what a win requires from an integrator (data layout,
   minimum batch size, fallback path, transfer cost), without integrating it.
+
+## Moving across algorithms
+
+Each subject keeps its own TLA+ models, captured workload, input/output
+contract, packing, and crossover measurements. What should carry over between
+subjects is the GPU lab and the selection rules:
+
+- **Shared GPU lab.** Device creation, queue/poll handling, timestamp timing,
+  prepared-batch measurement, buffer collection/dispatch, and WGSL primitives
+  (reductions, prefix scans, bitonic/heap sorts, atomic slot allocation,
+  compaction, event sweeps) belong in one reusable module once the second GPU
+  subject starts. A new subject adds kernels, pack/unpack, capture, tests and
+  TLA models; it does not start a new harness or copy device setup.
+- **Algorithm-specific shape.** Kernel granularity is a measured property of
+  the subject's independent unit, not a house style. The flex result — one
+  invocation per line wins for short lines and a workgroup per line only wins
+  around 96–128 items — comes from its line-length distribution and work per
+  line. Other algorithms may have few fat containers (favouring a workgroup
+  per unit), many tiny elements (favouring one invocation per element), or
+  cross-unit reductions (favouring a multi-kernel pipeline). Measure the
+  batch-size and unit-size crossover for each subject and pick the dispatch
+  rule from that data.
+- **Reusable primitives, local policy.** Share the scan/sort/reduce/compaction
+  building blocks and their tests; keep kernel structure, tile sizes,
+  shared-memory budgets and dispatch thresholds per algorithm. Do not pre-apply
+  flex thresholds or workgroup layouts to a different algorithm without its
+  own measurement.
+- **TLA+ stays per subject.** The base model, functional refinement and the
+  schedule/barrier model describe the actual kernel phases and must be updated
+  when those phases change. Common TLA patterns for barrier phases can be
+  copied, but the barrier switches and negative controls remain subject-local.
+
+### Toward a coherent whole
+
+Isolated kernel wins are the first measurement; the integration shape is a
+layout wave scheduler:
+
+- Represent layout nodes, edges, constraints, resolved geometry and per-stage
+  scratch in a shared arena of GPU-resident buffers. Each algorithm kernel
+  reads/writes ranges of that arena through a small job descriptor (kind,
+  input ranges, output ranges, scratch range) instead of owning private
+  uploads and readbacks.
+- Run layout as dependency waves: a wave contains every operation whose inputs
+  are ready across all containers at that level (all flexible lines, grid track
+  sets, block flows, and so on). Dispatch the wave's kernels into one command
+  submission over the shared arena, then advance to the next wave. This lets
+  different algorithms and containers share uploads, dispatches and readbacks
+  while respecting parent/child and stage dependencies.
+- Benchmark two levels for each subject: the isolated prepared core (as now)
+  and a multi-op wave that mixes kernels from at least two stages/algorithms in
+  one submission. The wave measurement exposes dependency stalls, transfer
+  amortisation and launch overhead that the isolated kernel numbers cannot.
+- Keep style/text measurement seams explicit: text shaping and style
+  resolution currently stay outside a layout kernel; their outputs must enter
+  the arena as prepared intrinsics or as a separate wave with its own
+  constraints.
 
 ## Layout and tooling
 

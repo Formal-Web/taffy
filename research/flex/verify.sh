@@ -32,14 +32,20 @@ MODELS=(
     "MC_NoViolationBarrier:fail"
     "MC_NoFreezeBarrier:fail"
     "MC_OnePass:pass"
+    "MC_Sweep:pass"
+    "MC_Workgroup:pass"
+    "MC_WorkgroupNoInitBarrier:fail"
+    "MC_WorkgroupNoEventBarrier:fail"
+    "MC_WorkgroupNoSortBarrier:fail"
+    "MC_WorkgroupNoBestBarrier:fail"
 )
 
 if [[ $# -gt 0 ]]; then
     MODELS=()
     for model in "$@"; do
         case "$model" in
-            MC_Both|MC_OnePass) MODELS+=("$model:pass") ;;
-            MC_NoViolationBarrier|MC_NoFreezeBarrier) MODELS+=("$model:fail") ;;
+            MC_Both|MC_OnePass|MC_Sweep|MC_Workgroup) MODELS+=("$model:pass") ;;
+            MC_NoViolationBarrier|MC_NoFreezeBarrier|MC_WorkgroupNoInitBarrier|MC_WorkgroupNoEventBarrier|MC_WorkgroupNoSortBarrier|MC_WorkgroupNoBestBarrier) MODELS+=("$model:fail") ;;
             *) echo "unknown model: $model" >&2; exit 1 ;;
         esac
     done
