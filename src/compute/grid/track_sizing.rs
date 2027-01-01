@@ -11,6 +11,9 @@ use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, SizingMode};
 use crate::util::sys::{Vec, f32_max, f32_min};
 use crate::util::{FrontBackVecBuilder, MaybeMath, ResolveOrZero};
 
+#[cfg(feature = "research-grid-fr")]
+pub mod research;
+
 /// Takes an axis, and a list of grid items sorted firstly by whether they cross a flex track
 /// in the specified axis (items that don't cross a flex track first) and then by the number
 /// of tracks they cross in specified axis (ascending order).
@@ -1240,6 +1243,20 @@ fn maximise_tracks(axis_tracks: &mut [GridTrack], axis_available_grid_space: Ava
 /// This step sizes flexible tracks using the largest value it can assign to an fr without exceeding the available space.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
+fn expand_flexible_tracks_definite(axis_tracks: &mut [GridTrack], available_space: f32) {
+    let used_space: f32 = axis_tracks.iter().map(|track| track.base_size).sum();
+    let free_space = available_space - used_space;
+    let flex_fraction = if free_space <= 0.0 { 0.0 } else { find_size_of_fr(axis_tracks, available_space) };
+
+    // For each flexible track, if the product of the used flex fraction and the track’s flex factor is greater
+    // than the track’s base size, set its base size to that product.
+    for track in axis_tracks.iter_mut().filter(|track| track.max_track_sizing_function.is_fr()) {
+        let track_flex_factor = track.max_track_sizing_function.0.value();
+        track.base_size = f32_max(track.base_size, track_flex_factor * flex_fraction);
+    }
+}
+
+#[inline(always)]
 fn expand_flexible_tracks<Tree: LayoutPartialTree>(
     tree: &mut Tree,
     axis: AbstractAxis,
@@ -1252,21 +1269,25 @@ fn expand_flexible_tracks<Tree: LayoutPartialTree>(
     inner_node_size: Size<Option<f32>>,
     get_track_size_estimate: impl Fn(&GridTrack, Option<f32>, &Tree) -> Option<f32>,
 ) {
+    // Definite available space is the pure track-sizing path; indefinite sizing
+    // still depends on item measurements and stays on the stock path.
+    if let AvailableSpace::Definite(available_space) = axis_available_space_for_expansion {
+        #[cfg(feature = "research-grid-fr")]
+        {
+            research::capture_axis(axis_tracks, available_space);
+            if research::try_expand_flexible_tracks_definite(axis_tracks, available_space) {
+                return;
+            }
+        }
+        expand_flexible_tracks_definite(axis_tracks, available_space);
+        return;
+    }
+
     let mut item_sizer =
         IntrinsicSizeMeasurer { tree, other_axis_tracks, axis, inner_node_size, get_track_size_estimate };
 
     // First, find the grid’s used flex fraction:
     let flex_fraction = match axis_available_space_for_expansion {
-        // If the free space is zero:
-        //    The used flex fraction is zero.
-        // Otherwise, if the free space is a definite length:
-        //   The used flex fraction is the result of finding the size of an fr using all of the grid tracks and
-        //   a space to fill of the available grid space.
-        AvailableSpace::Definite(available_space) => {
-            let used_space: f32 = axis_tracks.iter().map(|track| track.base_size).sum();
-            let free_space = available_space - used_space;
-            if free_space <= 0.0 { 0.0 } else { find_size_of_fr(axis_tracks, available_space) }
-        }
         // If ... sizing the grid container under a min-content constraint the used flex fraction is zero.
         AvailableSpace::MinContent => 0.0,
         // Otherwise, if the free space is an indefinite length:
@@ -1323,6 +1344,7 @@ fn expand_flexible_tracks<Tree: LayoutPartialTree>(
                 flex_fraction
             }
         }
+        AvailableSpace::Definite(_) => unreachable!("definite expansion handled above"),
     };
 
     // For each flexible track, if the product of the used flex fraction and the track’s flex factor is greater

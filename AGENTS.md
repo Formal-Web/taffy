@@ -22,6 +22,10 @@ before starting a research task.
   replace the stage differential.
 - Report correctness and benchmark results to the user at the end of the task,
   including the candidate's data-layout, batch-size, and transfer-cost shape.
+- At the end of every task, always suggest a commit message.
+- Use the `web-standards` skill in `../formal-web/.agents/skills/web-standards/`
+  to access and quote web standards; do not rely on local comments or memory for
+  spec text.
 
 # Documentation chain
 

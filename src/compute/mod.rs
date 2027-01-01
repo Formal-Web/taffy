@@ -52,6 +52,15 @@ pub use self::flexbox::research as flex_research;
 #[cfg(feature = "research-flex-gpu")]
 pub mod flex_research_gpu;
 
+#[cfg(feature = "research-grid-fr")]
+pub use self::grid::grid_fr_research;
+
+#[cfg(feature = "research-grid-fr-gpu")]
+pub mod grid_fr_research_gpu;
+
+#[cfg(any(feature = "research-flex-gpu", feature = "research-grid-fr-gpu"))]
+pub(crate) mod research_gpu;
+
 #[cfg(feature = "grid")]
 pub use self::grid::compute_grid_layout;
 

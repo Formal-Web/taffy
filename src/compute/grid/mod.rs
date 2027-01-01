@@ -44,6 +44,8 @@ mod implicit_grid;
 mod lanes;
 mod placement;
 mod track_sizing;
+#[cfg(feature = "research-grid-fr")]
+pub use track_sizing::research as grid_fr_research;
 mod types;
 mod util;
 /// The grid container's resolved box, size constraints, alignment styles and available space,

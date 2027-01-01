@@ -115,16 +115,19 @@ On the prepared-core compute comparison the GPU serial-per-line kernel is much
 faster than the 8-thread parallel CPU at short lines (about 11x over stock at 4
 items). At 100 items the comparison is close: the parallel CPU and both GPU
 kernels are in the 4-6x range over stock, and the winner depends on the host
-and run. The GPU figures exclude upload/readback and host marshalling; the CPU
-figures exclude preparation, allocations and thread setup. CPU work remains the
-baseline and fallback.
+and run. Kernel selection uses this compute-only comparison: GPU upload/readback,
+host marshalling and dispatch roundtrip are deferred to the shared wave/arena
+integration design. The CPU figures exclude preparation, allocations and thread
+setup. CPU work remains the baseline and fallback.
 
-Open GPU work: split mixed-line batches so short lines stay on serial-per-line
-and long lines use workgroup-per-line; extend the workgroup kernel past 128
-items without falling back to serial; reduce the bitonic-sort barrier count or
-replace it with a shorter scan/sort; test larger batches and more GPU backends;
-and feed the kernels into the cross-algorithm wave/batch arena described in
-`research/README.md`.
+Open candidate work: CPU parallel inside one flex line (threads/SIMD/persistent
+pool) is not yet measured; the current parallel CPU path only batches lines.
+For the GPU kernels: split mixed-line batches so short lines stay on
+serial-per-line and long lines use workgroup-per-line; extend the workgroup
+kernel past 128 items without falling back to serial; reduce the bitonic-sort
+barrier count or replace it with a shorter scan/sort; test larger batches and
+more GPU backends; and feed the kernels into the cross-algorithm wave/batch
+arena described in `research/README.md`.
 
 ## Correctness checks
 

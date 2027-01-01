@@ -16,10 +16,19 @@ written report to the user, not just a code change.
   layout passes or worry about end-to-end layout latency. A GPU candidate may
   pay a dispatch and transfer roundtrip per call; that cost is measured and
   reported, but it is not a reason to reject the candidate during research.
-- Focus new optimization work on GPU compute kernels via `wgpu`. CPU code is
-  the correctness baseline and the production fallback; a CPU candidate is
-  still kept when it measures a parallel formulation that transfers to the
-  GPU, but CPU-only wins are no longer the research target.
+- Search both CPU and GPU formulations. CPU code is the correctness baseline and
+  production fallback, and every subject also keeps its measured CPU candidates
+  (including CPU-only wins that may transfer to the GPU or improve the
+  fallback). GPU compute kernels via `wgpu` are a priority, not the only
+  candidate class.
+- Cover the candidate matrix for every subject: sequential CPU, CPU parallel
+  across independent units, CPU parallel within one unit (threads, SIMD, or
+  workgroup-style synchronization), GPU one-invocation-per-unit, and GPU
+  parallel-within-unit/workgroup kernels where a unit has multiple elements.
+  Each class is either measured back to back on identical inputs or recorded as
+  a ruled-out dead end with its measured or structural reason. Do not leave
+  within-unit parallelism unattempted by omission; small units need an explicit
+  dead-end note or measurement, not a silent skip.
 - The stock implementation remains the default. Every candidate is implemented
   behind a Cargo feature (for example `research-flex-onepass`), and the feature
   gates both the code and any GPU dependency so normal builds and tests are
@@ -182,11 +191,11 @@ contract, packing, and crossover measurements. What should carry over between
 subjects is the GPU lab and the selection rules:
 
 - **Shared GPU lab.** Device creation, queue/poll handling, timestamp timing,
-  prepared-batch measurement, buffer collection/dispatch, and WGSL primitives
-  (reductions, prefix scans, bitonic/heap sorts, atomic slot allocation,
-  compaction, event sweeps) belong in one reusable module once the second GPU
-  subject starts. A new subject adds kernels, pack/unpack, capture, tests and
-  TLA models; it does not start a new harness or copy device setup.
+  buffer collection/dispatch, and WGSL primitives (reductions, prefix scans,
+  bitonic/heap sorts, atomic slot allocation, compaction, event sweeps) live in
+  `src/compute/research_gpu.rs`. A new subject adds kernels, pack/unpack,
+  capture, tests and TLA models; it does not start a new harness or copy device
+  setup.
 - **Algorithm-specific shape.** Kernel granularity is a measured property of
   the subject's independent unit, not a house style. The flex result — one
   invocation per line wins for short lines and a workgroup per line only wins
@@ -339,7 +348,9 @@ Two practices from the flex round apply generally:
   workgroup-per-line GPU kernels before choosing a dispatch rule. Keep trying
   GPU parallel formulations even when a CPU candidate is ahead on convenience.
 
-## Current subject: Flexbox flexible lengths (`research/flex`)
+## Current subjects
+
+### Flexbox flexible lengths (`research/flex`)
 
 `Flex.tla` is the reference: CSS Flexbox 9.7, one line, growing case, flex
 factors >= 1, no margins or gaps, lengths scaled by 2520 so every division is
@@ -363,3 +374,21 @@ configuration to produce a `SameAsReference` counterexample: the two
 checking stays enabled; every model stutters once `AllDone` is reached. To run
 one configuration, pass its name, for example `research/flex/verify.sh
 MC_OnePass`.
+
+### CSS Grid flexible tracks (`research/grid-fr`)
+
+`GridFr.tla` is the reference for CSS Grid 1 §11.7 *Expand Flexible Tracks* with
+a definite available space. `GridFrSweep.tla` models the sorted `base / factor`
+threshold sweep used by the CPU candidate, and `GridFrWorkgroup.tla` models the
+workgroup-per-axis GPU kernel's parallel selection, reduction and shared `fr`
+publication with a switch for each barrier.
+
+`research/grid-fr/README.md` describes the candidate implementations, supported
+domain, correctness checks, and benchmark harness.
+
+Run all checks with `research/grid-fr/verify.sh`. The runner expects `MC_GridFr`,
+`MC_GridFrSweep`, and `MC_GridFrWorkgroup` to pass, and the three barrier-off
+controls (`MC_GridFrNoInitBarrier`, `MC_GridFrNoReduceBarrier`,
+`MC_GridFrNoHypBarrier`) to produce a `SameAsReference` counterexample. To run
+one configuration, pass its name, for example `research/grid-fr/verify.sh
+MC_GridFrSweep`.

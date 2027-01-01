@@ -95,6 +95,10 @@ profile = ["std"]
 research-flex-onepass = ["flexbox", "std"]
 ## Enables the wgpu batch candidate for flexible-length research.
 research-flex-gpu = ["research-flex-onepass", "dep:wgpu", "dep:pollster"]
+## Enables the grid flexible-track research harness and candidate solver.
+research-grid-fr = ["grid", "std"]
+## Enables the wgpu batch candidate for grid flexible-track research.
+research-grid-fr-gpu = ["research-grid-fr", "dep:wgpu", "dep:pollster"]
 
 [dev-dependencies]
 serde_json = "1.0.93"
@@ -122,6 +126,11 @@ doc-scrape-examples = true
 name = "flex_research_bench"
 path = "research/flex/bench.rs"
 required-features = ["research-flex-onepass"]
+
+[[example]]
+name = "grid_fr_research_bench"
+path = "research/grid-fr/bench.rs"
+required-features = ["research-grid-fr"]
 
 [workspace]
 members = [

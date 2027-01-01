@@ -5,8 +5,8 @@
 //! parallel across the GPU.
 
 use crate::compute::flexbox::research::{FlexItemOutput, FlexLineInput, onepass_supported};
+use crate::compute::research_gpu::{GpuLab, bind_group_entry, f32s_to_bytes, storage_entry};
 use std::vec::Vec;
-use wgpu::util::DeviceExt as _;
 
 const OUTPUT_STRIDE_FLOATS: usize = 2;
 const WORKGROUP_SIZE: u32 = 64;
@@ -550,33 +550,18 @@ fn main(
 
 /// A wgpu device and pipeline that solve batches of supported flex lines.
 pub struct GpuFlexSolver {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    lab: GpuLab,
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     parallel_pipeline: wgpu::ComputePipeline,
     parallel_bind_group_layout: wgpu::BindGroupLayout,
-    query_set: Option<wgpu::QuerySet>,
 }
 
 impl GpuFlexSolver {
     /// Create a headless wgpu device and the one-pass compute pipeline.
     pub fn new() -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|error| format!("request_adapter failed: {error}"))?;
-        let has_timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("flex_research_gpu"),
-            required_features: if has_timestamps { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() },
-            ..Default::default()
-        }))
-        .map_err(|error| format!("request_device failed: {error}"))?;
+        let lab = GpuLab::new("flex_research_gpu")?;
+        let device = &lab.device;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("flex_research_gpu_shader"),
@@ -628,25 +613,7 @@ impl GpuFlexSolver {
             cache: None,
         });
 
-        let query_set = if has_timestamps {
-            Some(device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("flex_research_gpu_timestamps"),
-                ty: wgpu::QueryType::Timestamp,
-                count: 2,
-            }))
-        } else {
-            None
-        };
-
-        Ok(Self {
-            device,
-            queue,
-            pipeline,
-            bind_group_layout,
-            parallel_pipeline,
-            parallel_bind_group_layout,
-            query_set,
-        })
+        Ok(Self { lab, pipeline, bind_group_layout, parallel_pipeline, parallel_bind_group_layout })
     }
 
     /// Solve every supported line in `inputs`; unsupported lines return `None`.
@@ -688,7 +655,7 @@ impl GpuFlexSolver {
         if supported_indices.is_empty() {
             return (results, None);
         }
-        let measure_timestamps = measure_timestamps && self.query_set.is_some();
+        let measure_timestamps = measure_timestamps && self.lab.has_timestamps();
 
         let mut item_data: Vec<f32> = Vec::new();
         let mut line_data: Vec<f32> = Vec::new();
@@ -728,9 +695,9 @@ impl GpuFlexSolver {
         let output_bytes_len = total_items * OUTPUT_STRIDE_FLOATS * std::mem::size_of::<f32>();
         let scratch_bytes_len = line_count * max_events * 2 * std::mem::size_of::<f32>();
 
-        let items_buffer = self.create_storage_buffer("items", &item_bytes, wgpu::BufferUsages::STORAGE);
-        let lines_buffer = self.create_storage_buffer("lines", &line_bytes, wgpu::BufferUsages::STORAGE);
-        let output_buffer = self.create_storage_buffer(
+        let items_buffer = self.lab.create_storage_buffer("items", &item_bytes, wgpu::BufferUsages::STORAGE);
+        let lines_buffer = self.lab.create_storage_buffer("lines", &line_bytes, wgpu::BufferUsages::STORAGE);
+        let output_buffer = self.lab.create_storage_buffer(
             "output",
             &vec![0u8; output_bytes_len],
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
@@ -743,12 +710,12 @@ impl GpuFlexSolver {
         let scratch_buffer = if use_parallel {
             None
         } else {
-            Some(self.create_storage_buffer("scratch", &vec![0u8; scratch_bytes_len], wgpu::BufferUsages::STORAGE))
+            Some(self.lab.create_storage_buffer("scratch", &vec![0u8; scratch_bytes_len], wgpu::BufferUsages::STORAGE))
         };
-        let params_buffer = self.create_storage_buffer("params", &params_bytes, wgpu::BufferUsages::STORAGE);
+        let params_buffer = self.lab.create_storage_buffer("params", &params_bytes, wgpu::BufferUsages::STORAGE);
 
         let bind_group = if use_parallel {
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            self.lab.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("flex_research_gpu_parallel_bind_group"),
                 layout: &self.parallel_bind_group_layout,
                 entries: &[
@@ -759,7 +726,7 @@ impl GpuFlexSolver {
                 ],
             })
         } else {
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            self.lab.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("flex_research_gpu_bind_group"),
                 layout: &self.bind_group_layout,
                 entries: &[
@@ -773,18 +740,11 @@ impl GpuFlexSolver {
         };
 
         let mut encoder = self
+            .lab
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("flex_research_gpu_encoder") });
         {
-            let timestamp_writes = if measure_timestamps {
-                self.query_set.as_ref().map(|query_set| wgpu::ComputePassTimestampWrites {
-                    query_set,
-                    beginning_of_pass_write_index: Some(0),
-                    end_of_pass_write_index: Some(1),
-                })
-            } else {
-                None
-            };
+            let timestamp_writes = self.lab.timestamp_writes(measure_timestamps);
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("flex_research_gpu_pass"),
                 timestamp_writes,
@@ -799,7 +759,7 @@ impl GpuFlexSolver {
                 pass.dispatch_workgroups((line_count as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
             }
         }
-        let staging_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let staging_buffer = self.lab.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("flex_research_gpu_readback"),
             size: output_bytes_len as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
@@ -807,66 +767,15 @@ impl GpuFlexSolver {
         });
         encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, output_bytes_len as u64);
 
-        let timestamp_buffers = if measure_timestamps {
-            let resolve_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("flex_research_gpu_timestamp_resolve"),
-                size: 256,
-                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            });
-            let readback_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("flex_research_gpu_timestamp_readback"),
-                size: 256,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            if let Some(query_set) = &self.query_set {
-                encoder.resolve_query_set(query_set, 0..2, &resolve_buffer, 0);
-                encoder.copy_buffer_to_buffer(&resolve_buffer, 0, &readback_buffer, 0, 16);
-            }
-            Some((resolve_buffer, readback_buffer))
-        } else {
-            None
-        };
-        self.queue.submit([encoder.finish()]);
+        let timestamp_readback = self.lab.encode_timestamp_resolve(&mut encoder, measure_timestamps);
+        self.lab.queue.submit([encoder.finish()]);
 
-        let (sender, receiver) = std::sync::mpsc::channel();
-        staging_buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
-        });
-        let timestamp_receiver = timestamp_buffers.as_ref().map(|(_, readback_buffer)| {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            readback_buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-                let _ = sender.send(result);
-            });
-            receiver
-        });
-        self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("device poll failed");
-        receiver.recv().expect("map_async callback channel closed").expect("output buffer mapping failed");
-        let mapped = {
-            let mapped_range = staging_buffer.slice(..).get_mapped_range().expect("mapped range available");
-            bytes_to_f32s(&mapped_range)
-        };
-        staging_buffer.unmap();
-        let gpu_nanoseconds = timestamp_buffers.as_ref().and_then(|(_, readback_buffer)| {
-            let receiver = timestamp_receiver.as_ref()?;
-            receiver.recv().ok()?.ok()?;
-            let timestamps = {
-                let mapped_range = readback_buffer.slice(..16).get_mapped_range().expect("timestamp range available");
-                let mut bytes = [0u8; 16];
-                bytes.copy_from_slice(&mapped_range);
-                [
-                    u64::from_ne_bytes([
-                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                    ]),
-                    u64::from_ne_bytes([
-                        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-                    ]),
-                ]
-            };
-            readback_buffer.unmap();
-            let ticks = timestamps[1].wrapping_sub(timestamps[0]);
-            Some(ticks as f64 * f64::from(self.queue.get_timestamp_period()))
+        let output_receiver = GpuLab::request_map(&staging_buffer);
+        let timestamp_receiver = timestamp_readback.as_ref().map(GpuLab::request_map);
+        let mapped = self.lab.map_f32_buffer(&staging_buffer, output_bytes_len, output_receiver);
+        let gpu_nanoseconds = timestamp_readback.as_ref().and_then(|readback_buffer| {
+            let receiver = timestamp_receiver?;
+            self.lab.read_timestamps(readback_buffer, receiver)
         });
 
         for (supported_index, &input_index) in supported_indices.iter().enumerate() {
@@ -883,45 +792,4 @@ impl GpuFlexSolver {
         }
         (results, gpu_nanoseconds)
     }
-
-    fn create_storage_buffer(&self, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        let size = bytes.len().max(4) as u64;
-        let aligned = size.div_ceil(4) * 4;
-        let mut padded = bytes.to_vec();
-        padded.resize(aligned as usize, 0);
-        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents: &padded,
-            usage,
-        })
-    }
-}
-
-fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    }
-}
-
-fn bind_group_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
-}
-
-fn f32s_to_bytes(values: &[f32]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(values.len() * 4);
-    for value in values {
-        bytes.extend_from_slice(&value.to_ne_bytes());
-    }
-    bytes
-}
-
-fn bytes_to_f32s(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks_exact(4).map(|chunk| f32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).collect()
 }
