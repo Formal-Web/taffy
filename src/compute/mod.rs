@@ -64,10 +64,26 @@ pub use self::grid::grid_maximise_research;
 #[cfg(feature = "research-grid-maximise-gpu")]
 pub mod grid_maximise_research_gpu;
 
-#[cfg(all(feature = "research-flex-gpu", feature = "research-grid-fr-gpu", feature = "research-grid-maximise-gpu"))]
+#[cfg(feature = "research-grid-stretch")]
+pub use self::grid::grid_stretch_research;
+
+#[cfg(feature = "research-grid-stretch-gpu")]
+pub mod grid_stretch_research_gpu;
+
+#[cfg(all(
+    feature = "research-flex-gpu",
+    feature = "research-grid-fr-gpu",
+    feature = "research-grid-maximise-gpu",
+    feature = "research-grid-stretch-gpu"
+))]
 pub mod research_wave_gpu;
 
-#[cfg(any(feature = "research-flex-gpu", feature = "research-grid-fr-gpu", feature = "research-grid-maximise-gpu"))]
+#[cfg(any(
+    feature = "research-flex-gpu",
+    feature = "research-grid-fr-gpu",
+    feature = "research-grid-maximise-gpu",
+    feature = "research-grid-stretch-gpu"
+))]
 pub(crate) mod research_gpu;
 
 #[cfg(feature = "grid")]

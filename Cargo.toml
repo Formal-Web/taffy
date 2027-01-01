@@ -103,6 +103,10 @@ research-grid-fr-gpu = ["research-grid-fr", "dep:wgpu", "dep:pollster"]
 research-grid-maximise = ["grid", "std"]
 ## Enables the wgpu batch candidate for grid maximize-tracks research.
 research-grid-maximise-gpu = ["research-grid-maximise", "dep:wgpu", "dep:pollster"]
+## Enables the grid stretch-auto-tracks research harness and candidate solver.
+research-grid-stretch = ["grid", "std"]
+## Enables the wgpu batch candidate for grid stretch-auto-tracks research.
+research-grid-stretch-gpu = ["research-grid-stretch", "dep:wgpu", "dep:pollster"]
 
 [dev-dependencies]
 serde_json = "1.0.93"
@@ -142,9 +146,19 @@ path = "research/grid-maximise/bench.rs"
 required-features = ["research-grid-maximise"]
 
 [[example]]
+name = "grid_stretch_research_bench"
+path = "research/grid-stretch/bench.rs"
+required-features = ["research-grid-stretch"]
+
+[[example]]
 name = "mixed_wave_bench"
 path = "research/wave/bench.rs"
-required-features = ["research-flex-gpu", "research-grid-fr-gpu", "research-grid-maximise-gpu"]
+required-features = [
+    "research-flex-gpu",
+    "research-grid-fr-gpu",
+    "research-grid-maximise-gpu",
+    "research-grid-stretch-gpu",
+]
 
 [workspace]
 members = [

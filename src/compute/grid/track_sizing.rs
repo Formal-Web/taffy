@@ -15,6 +15,8 @@ use crate::util::{FrontBackVecBuilder, MaybeMath, ResolveOrZero};
 pub mod research;
 #[cfg(feature = "research-grid-maximise")]
 pub mod research_maximise;
+#[cfg(feature = "research-grid-stretch")]
+pub mod research_stretch;
 
 /// Takes an axis, and a list of grid items sorted firstly by whether they cross a flex track
 /// in the specified axis (items that don't cross a flex track first) and then by the number
@@ -1438,6 +1440,13 @@ fn stretch_auto_tracks(
     axis_min_size: Option<f32>,
     axis_available_space_for_expansion: AvailableSpace,
 ) {
+    #[cfg(feature = "research-grid-stretch")]
+    {
+        research_stretch::capture_axis(axis_tracks, axis_min_size, axis_available_space_for_expansion);
+        if research_stretch::try_stretch_auto_tracks(axis_tracks, axis_min_size, axis_available_space_for_expansion) {
+            return;
+        }
+    }
     let num_auto_tracks = axis_tracks.iter().filter(|track| track.max_track_sizing_function.is_auto()).count();
     if num_auto_tracks > 0 {
         let used_space: f32 = axis_tracks.iter().map(|track| track.base_size).sum();

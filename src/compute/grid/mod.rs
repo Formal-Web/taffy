@@ -48,6 +48,8 @@ mod track_sizing;
 pub use track_sizing::research as grid_fr_research;
 #[cfg(feature = "research-grid-maximise")]
 pub use track_sizing::research_maximise as grid_maximise_research;
+#[cfg(feature = "research-grid-stretch")]
+pub use track_sizing::research_stretch as grid_stretch_research;
 mod types;
 mod util;
 /// The grid container's resolved box, size constraints, alignment styles and available space,

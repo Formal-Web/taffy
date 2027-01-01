@@ -377,28 +377,32 @@ Existing subjects and infrastructure:
   definite-space `Expand Flexible Tracks` / `Find the Size of an fr`, features
   `research-grid-fr` and `research-grid-fr-gpu`. Covers only the definite fr
   expansion stage; remaining grid track-sizing and layout stages are uncovered.
+- **Grid stretch auto tracks** (`research/grid-stretch`): CSS Grid 1 §11.8
+  `Stretch auto Tracks`, features `research-grid-stretch` and
+  `research-grid-stretch-gpu`. Covers the stretch stage for definite available
+  space and indefinite space with a definite min size.
 - **Shared GPU lab** (`src/compute/research_gpu.rs`): device, buffers,
   timestamp timing, arena slice helpers, and reusable flex/grid pipeline
   creation helpers.
-- **Mixed wave smoke test** (`research/wave`): combines the three covered
+- **Mixed wave smoke test** (`research/wave`): combines the four covered
   stages in one ordered submission with shared arenas; checks stage outputs
   against stock and reports loose performance shape, not end-to-end layout yet.
 
-**Next task:** start a new subject for CSS Grid 1 §11.8 *Stretch auto Tracks*
-(`stretch_auto_tracks` in `src/compute/grid/track_sizing.rs`), supported for
-definite available grid space (and definite min size where applicable) with
-finite track sizes, and stock fallback outside that domain. Add base/refinement
-TLA+ models, CPU/GPU candidate matrix (sequential, across-axis parallel,
-within-axis parallel, GPU serial/workgroup), differential tests, benchmarks,
-and `research/grid-stretch/README.md`, then extend the mixed wave test to
-combine the new stage.
+**Next task:** start a new subject for Flexbox base sizes
+(`determine_flex_base_size` in `src/compute/flexbox.rs`), with the
+measurement-dependent child sizing behind an explicit prepared-input seam so
+the pure per-item base-size resolution can be compared across CPU/GPU
+candidates, and stock fallback outside that domain. Add base/refinement TLA+
+models, CPU/GPU candidate matrix (sequential, across-items parallel,
+within-item parallel, GPU serial/workgroup), differential tests, benchmarks,
+and `research/flex-base/README.md`, then extend the mixed wave test to combine
+the new stage.
 
 Backlog after that, in suggested order (pick by independent-unit count and
 work per unit, and record measured dead ends):
 
 | Algorithm / stage | Taffy seam | Parallel unit and dependency shape |
 |---|---|---|
-| Flex base sizes | `determine_flex_base_size` | Per item; depends on child measurement/style seam, geometry after inputs prepared |
 | Flex line collection / balancing | `collect_flex_lines`, `collect_balanced_flex_lines` | Sequential wrap/balance per container; batch across containers |
 | Flex cross sizing / baselines | `determine_hypothetical_cross_size`, `calculate_children_base_lines`, `calculate_cross_size` | Per line/item after main sizes |
 | Flex cross-axis free space / alignment | `distribute_remaining_free_space`, `align_flex_items_along_cross_axis` | Per line/item geometry after cross sizes |
@@ -464,6 +468,25 @@ pass, and the four barrier-off controls (`MC_GridMaximiseNoInitBarrier`,
 counterexample. To run one configuration, pass its name, for example
 `research/grid-maximise/verify.sh MC_GridMaximiseSweep`.
 
+### CSS Grid stretch auto tracks (`research/grid-stretch`)
+
+`GridStretch.tla` is the reference for CSS Grid 1 §11.8 *Stretch auto Tracks*
+with a definite available space or an indefinite constraint plus definite min
+size. `GridStretchFused.tla` models the fused CPU collection pass, and
+`GridStretchWorkgroup.tla` models the workgroup-per-axis GPU kernel's parallel
+auto-count/base-sum collection, lane-0 reduction, shared extra publication and
+parallel auto-track updates with a switch for each barrier.
+
+`research/grid-stretch/README.md` describes the candidate implementations,
+supported domain, correctness checks, and benchmark harness.
+
+Run all checks with `research/grid-stretch/verify.sh`. The runner expects
+`MC_GridStretch`, `MC_GridStretchFused`, and `MC_GridStretchWorkgroup` to pass,
+and the two barrier-off controls (`MC_GridStretchNoInitBarrier`,
+`MC_GridStretchNoExtraBarrier`) to produce a `SameAsReference` counterexample.
+To run one configuration, pass its name, for example
+`research/grid-stretch/verify.sh MC_GridStretchFused`.
+
 ### CSS Grid flexible tracks (`research/grid-fr`)
 
 `GridFr.tla` is the reference for CSS Grid 1 §11.7 *Expand Flexible Tracks* with
@@ -485,9 +508,9 @@ example `research/grid-fr/verify.sh MC_GridFrSweep`.
 ### Mixed multi-subject wave (`research/wave`)
 
 `src/compute/research_wave_gpu.rs` and `research/wave/bench.rs` run captured flex
-lines, grid maximize-tracks axes and grid flexible-track axes through one
-shared storage-buffer arena in a single command submission, with the flex wave
-before the grid maximize wave and the grid flexible-track wave, and one staging
-readback. `tests/research_wave.rs` checks each wave's stage outputs against
-stock. See `research/wave/README.md` for measured transfer/wall overlap and
-limits.
+lines, grid maximize-tracks axes, grid flexible-track axes and grid
+stretch-auto-tracks axes through one shared storage-buffer arena in a single
+command submission, with the flex wave before the grid maximize wave, the grid
+flexible-track wave and the grid stretch wave, and one staging readback.
+`tests/research_wave.rs` checks each wave's stage outputs against stock. See
+`research/wave/README.md` for measured transfer/wall overlap and limits.
