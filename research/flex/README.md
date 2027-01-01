@@ -75,6 +75,35 @@ path were surveyed and left intact:
   shared Criterion configuration; a full-layout integration measurement should
   reuse those instead of starting a new harness.
 
+## Current comparison and open prospects
+
+The two candidates are not yet comparable as a single winner:
+
+- The GPU number is compute-pass time from timestamps; host marshalling and
+  readback are excluded. The CPU numbers include building internal items from
+  the public research input for every line, and the parallel path also pays
+  thread setup and allocation per chunk.
+- In the kernel-only comparison the GPU kernel is fastest on short lines
+  (captured supported 10.8 ns/line against 65.0 ns/line for 8-thread CPU) and
+  slower on 100-item lines (1047 ns/line against 673 ns/line) because the shader
+  runs one invocation per line and sorts that line's events serially. The CPU
+  candidate at 100 items is 1.51x stock single-threaded and 6.33x with 8
+  threads in the bench; its 8-thread scaling on short lines is about 1.7-3x
+  rather than 8x, consistent with per-line allocation and small independent
+  work units.
+- Open GPU work: replace the one-invocation-per-line serial sort/sweep with a
+  warp- or workgroup-per-line kernel (item-parallel breakpoint generation,
+  shared-memory sort/scan) for long lines, keep a one-thread-per-line path for
+  short lines, and measure the crossover by line length and batch size.
+- Open CPU work: measure an in-place solver operating directly on `FlexLine`
+  with a persistent pool and no per-line conversion/allocation, and measure
+  real batches from a damaged layout pass instead of repeated synthetic lines.
+- The integration boundary decides which metric matters: staying in content
+  favours an in-place CPU candidate; moving layout to graphics makes transfer
+  cost disappear and leaves the GPU kernel comparison. No final winner should
+  be chosen before both are measured on the same prebuilt inputs and on the
+  batch sizes real layouts produce.
+
 ## Correctness checks
 
 - `cargo test --tests --features research-flex-onepass` runs the full Taffy
