@@ -465,6 +465,8 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     // 8. Calculate the cross size of each flex line.
     debug_log!("calculate_cross_size");
     calculate_cross_size(&mut flex_lines, known_dimensions, &constants);
+    #[cfg(feature = "research-flex-cross")]
+    research_cross::capture_after_cross_stages(&constants, known_dimensions, available_space, &flex_lines);
 
     // 9. Handle 'align-content: stretch'.
     debug_log!("handle_align_content_stretch");
@@ -2170,6 +2172,12 @@ fn determine_hypothetical_cross_size(
     node_size: Size<Option<f32>>,
     available_space: Size<AvailableSpace>,
 ) {
+    #[cfg(feature = "research-flex-cross")]
+    if !research_cross::stock_reference_active()
+        && research_cross::try_solve_hypothetical_line(tree, line, constants, node_size, available_space)
+    {
+        return;
+    }
     // If the flex container is single-line and has a definite cross size then that is the cross size of the
     // line, whatever the hypothetical cross sizes of the items are
     let line_cross_size_is_known = !constants.is_wrap && node_size.cross(constants.dir).is_some();
@@ -2279,6 +2287,12 @@ fn calculate_children_base_lines(
     flex_lines: &mut [FlexLine],
     constants: &AlgoConstants,
 ) {
+    #[cfg(feature = "research-flex-cross")]
+    if !research_cross::stock_reference_active()
+        && research_cross::try_solve_baselines(tree, node_size, available_space, flex_lines, constants)
+    {
+        return;
+    }
     // Only compute baselines for flex rows because we only support baseline alignment in the cross axis
     // where that axis is also the inline axis
     // TODO: this may need revisiting if/when we support vertical writing modes
@@ -2355,6 +2369,12 @@ fn calculate_children_base_lines(
 /// - [**Calculate the cross size of each flex line**](https://www.w3.org/TR/css-flexbox-1/#algo-cross-line).
 #[inline]
 fn calculate_cross_size(flex_lines: &mut [FlexLine], node_size: Size<Option<f32>>, constants: &AlgoConstants) {
+    #[cfg(feature = "research-flex-cross")]
+    if !research_cross::stock_reference_active()
+        && research_cross::try_solve_line_cross_sizes(flex_lines, node_size, constants)
+    {
+        return;
+    }
     // If the flex container is single-line and has a definite cross size,
     // the cross size of the flex line is the flex container’s inner cross size.
     if !constants.is_wrap && node_size.cross(constants.dir).is_some() {
@@ -3760,5 +3780,7 @@ impl AlgoConstants {
 pub mod research;
 #[cfg(feature = "research-flex-base")]
 pub mod research_base;
+#[cfg(feature = "research-flex-cross")]
+pub mod research_cross;
 #[cfg(feature = "research-flex-lines")]
 pub mod research_lines;

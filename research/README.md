@@ -382,6 +382,11 @@ Existing subjects and infrastructure:
   `collect_flex_lines`, features `research-flex-lines` and
   `research-flex-lines-gpu`. Covers prepared hypothetical outer main sizes and
   mode resolution; balanced line collection stays stock.
+- **Flex cross sizes and baselines** (`research/flex-cross`): CSS Flexbox 1
+  §9.4 `determine_hypothetical_cross_size`, `calculate_children_base_lines`
+  and `calculate_cross_size`, features `research-flex-cross` and
+  `research-flex-cross-gpu`. Covers prepared child measurement results;
+  `fit-content(calc())` falls back to stock.
 - **Grid track alignment** (`research/grid-align`): CSS Grid 1 §12.8
   `align_tracks`, features `research-grid-align` and `research-grid-align-gpu`.
   Covers finite track-list offset distribution.
@@ -396,25 +401,25 @@ Existing subjects and infrastructure:
 - **Shared GPU lab** (`src/compute/research_gpu.rs`): device, buffers,
   timestamp timing, arena slice helpers, and reusable flex/grid pipeline
   creation helpers.
-- **Mixed wave smoke test** (`research/wave`): combines the seven covered
+- **Mixed wave smoke test** (`research/wave`): combines the eight covered
   stages in one ordered submission with shared arenas; checks stage outputs
   against stock and reports loose performance shape, not end-to-end layout yet.
 
-**Next task:** start a new subject for Flexbox cross sizing and baselines
-(`determine_hypothetical_cross_size`, `calculate_children_base_lines` and
-`calculate_cross_size` in `src/compute/flexbox.rs`), with prepared item inputs
-after main sizes and stock fallback outside the prepared domain. Add
-base/refinement TLA+ models, CPU/GPU candidate matrix (sequential,
-across-container parallel, within-container parallel, GPU serial/workgroup),
-differential tests, benchmarks, and `research/flex-cross/README.md`, then
-extend the mixed wave test to combine the new stage.
+**Next task:** start a new subject for Flexbox cross-axis free space and
+alignment (`distribute_remaining_free_space` and
+`align_flex_items_along_cross_axis` in `src/compute/flexbox.rs`), with
+prepared line/item geometry after cross sizes and stock fallback outside the
+prepared domain. Add base/refinement TLA+ models, CPU/GPU candidate matrix
+(sequential, across-container parallel, within-container parallel, GPU
+serial/workgroup), differential tests, benchmarks, and
+`research/flex-cross-align/README.md`, then extend the mixed wave test to
+combine the new stage.
 
 Backlog after that, in suggested order (pick by independent-unit count and
 work per unit, and record measured dead ends):
 
 | Algorithm / stage | Taffy seam | Parallel unit and dependency shape |
 |---|---|---|
-| Flex cross-axis free space / alignment | `distribute_remaining_free_space`, `align_flex_items_along_cross_axis` | Per line/item geometry after cross sizes |
 | Flex final positioning | `final_layout_pass` | Per line/item after all item sizes known |
 | Grid explicit/implicit sizing and placement | `compute_explicit_grid_size_in_axis`, `place_grid_items` | Mostly sequential occupancy per grid; batch across containers |
 | Grid intrinsic track sizing | `resolve_intrinsic_track_sizes`, `distribute_item_space_to_base_size`, `distribute_item_space_to_growth_limit` | Per item contributions then per-track distribution; child measurement seam |
@@ -505,6 +510,23 @@ Run all checks with `research/flex-lines/verify.sh`. All five positive models
 must pass; `MC_FlexLinesNoLoadBarrier`, `MC_FlexLinesNoPublishBarrier` and
 `MC_FlexLinesNoJoinBarrier` must report `SameAsReference` violations.
 
+### Flexbox cross sizes and baselines (`research/flex-cross`)
+
+`FlexCross.tla` is the reference for CSS Flexbox 1 §9.4 prepared cross-size
+stages: hypothetical item cross sizes, row baseline reduction, line max
+contribution with baseline alignment, and the single-line/non-wrap clamps.
+`FlexCrossSequential.tla` models the sequential item/baseline/contribution
+phases, `FlexCrossParallel.tla` models independent containers/lines, and
+`FlexCrossWorkgroup.tla` models the GPU workgroup item/baseline/cross phases
+with four barrier switches. `research/flex-cross/README.md` describes the
+candidate implementations, prepared measurement seam, supported domain,
+correctness checks and benchmark harness.
+
+Run all checks with `research/flex-cross/verify.sh`. All four positive models
+must pass; `MC_FlexCrossNoItemsBarrier`,
+`MC_FlexCrossNoBaselineReduceBarrier`, `MC_FlexCrossNoCrossReduceBarrier` and
+`MC_FlexCrossNoPublishBarrier` must report `SameAsReference` violations.
+
 ### CSS Grid track alignment (`research/grid-align`)
 
 `GridAlign.tla` is the reference for per-track offset distribution from the
@@ -557,11 +579,12 @@ example `research/grid-fr/verify.sh MC_GridFrSweep`.
 ### Mixed multi-subject wave (`research/wave`)
 
 `src/compute/research_wave_gpu.rs` and `research/wave/bench.rs` run captured
-flex base-size containers, flex line-collection containers, flex
-flexible-length lines, grid maximize-tracks axes, grid flexible-track axes,
-grid stretch-auto-tracks axes and grid track-alignment axes through one
-shared storage-buffer arena in a single command submission, in dependency
-order flex base, flex lines, flex flexible-length, grid maximize, grid
-flexible-track, grid stretch and grid align, with one staging readback.
-`tests/research_wave.rs` checks each wave's stage outputs against stock. See
-`research/wave/README.md` for measured transfer/wall overlap and limits.
+flex base-size containers, flex line-collection containers, flex cross-size
+containers, flex flexible-length lines, grid maximize-tracks axes, grid
+flexible-track axes, grid stretch-auto-tracks axes and grid track-alignment
+axes through one shared storage-buffer arena in a single command submission,
+in dependency order flex base, flex lines, flex cross, flex flexible-length,
+grid maximize, grid flexible-track, grid stretch and grid align, with one
+staging readback. `tests/research_wave.rs` checks each wave's stage outputs
+against stock. See `research/wave/README.md` for measured transfer/wall
+overlap and limits.
