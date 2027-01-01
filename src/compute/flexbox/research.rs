@@ -250,6 +250,125 @@ pub fn solve_line_onepass(input: &FlexLineInput) -> Option<Vec<FlexItemOutput>> 
     if handled { Some(outputs_from_items(&items, input.dir)) } else { None }
 }
 
+/// Clamp a proposed main size for a public item input.
+fn clamp_input(value: f32, item: &FlexItemInput) -> f32 {
+    let mut result = value.max(item.min_main);
+    if let Some(max) = item.max_main {
+        result = result.min(max);
+    }
+    result.max(0.0)
+}
+
+/// Collect breakpoint events directly from public item inputs.
+fn collect_events_public(
+    items: &[FlexItemInput],
+    dir: FlexDirection,
+    out: &mut [BreakpointEvent],
+) -> (f32, f32, i32, usize) {
+    let mut initial_total = 0.0f32;
+    let mut initial_slope = 0.0f32;
+    let mut initial_active = 0i32;
+    let mut len = 0usize;
+    for item in items.iter() {
+        let basis = item.flex_basis;
+        let grow = item.flex_grow;
+        let lo = item.min_main;
+        let hi = item.max_main;
+        initial_total += clamp_input(basis, item);
+        let below_max_at_zero = match hi {
+            Some(max) => basis < max,
+            None => true,
+        };
+        if basis >= lo && below_max_at_zero {
+            initial_slope += grow;
+            initial_active += 1;
+        }
+        if basis < lo {
+            let position = (lo - basis) / grow;
+            if position.is_finite() && position >= 0.0 {
+                out[len] = BreakpointEvent { position, slope_delta: grow, active_delta: 1 };
+                len += 1;
+            }
+        }
+        if let Some(max) = hi
+            && basis < max
+        {
+            let position = (max - basis) / grow;
+            if position.is_finite() && position >= 0.0 {
+                out[len] = BreakpointEvent { position, slope_delta: -grow, active_delta: -1 };
+                len += 1;
+            }
+        }
+    }
+    let _ = dir;
+    (initial_total, initial_slope, initial_active, len)
+}
+
+/// Run the one-pass candidate with CPU parallelism inside one line: chunks
+/// collect breakpoint events and produce final outputs in parallel, while
+/// the event sort and sweep stay serial.
+pub fn solve_line_onepass_within_unit_parallel(input: &FlexLineInput, threads: usize) -> Option<Vec<FlexItemOutput>> {
+    if !onepass_supported(input) {
+        return None;
+    }
+    if input.items.is_empty() {
+        return Some(Vec::new());
+    }
+    let dir = input.dir;
+    let inner_main_size = input.inner_main_size.unwrap_or(0.0);
+    let threads = threads.max(1).min(input.items.len());
+    let chunk_size = input.items.len().div_ceil(threads);
+
+    let partials: Vec<(f32, f32, i32, Vec<BreakpointEvent>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = input
+            .items
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut events =
+                        vec![BreakpointEvent { position: 0.0, slope_delta: 0.0, active_delta: 0 }; chunk.len() * 2];
+                    let (total, slope, active, len) = collect_events_public(chunk, dir, &mut events);
+                    events.truncate(len);
+                    (total, slope, active, events)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|handle| handle.join().expect("within-line worker panicked")).collect()
+    });
+
+    let mut initial_total = 0.0f32;
+    let mut initial_slope = 0.0f32;
+    let mut initial_active = 0i32;
+    let mut events = Vec::new();
+    for (total, slope, active, mut chunk_events) in partials {
+        initial_total += total;
+        initial_slope += slope;
+        initial_active += active;
+        events.append(&mut chunk_events);
+    }
+    let lambda = select_lambda(inner_main_size, initial_total, initial_slope, initial_active, &mut events)?;
+
+    let chunk_outputs: Vec<Vec<FlexItemOutput>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = input
+            .items
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|item| {
+                            let target = clamp_input(item.flex_basis + lambda * item.flex_grow, item);
+                            FlexItemOutput { target_main: target, outer_target_main: target }
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|handle| handle.join().expect("within-line output worker panicked")).collect()
+    });
+    Some(chunk_outputs.into_iter().flatten().collect())
+}
+
 /// Run the research dispatch path (one-pass when supported, stock otherwise).
 pub fn solve_line_research(input: &FlexLineInput) -> Vec<FlexItemOutput> {
     let constants = constants_from_input(input);

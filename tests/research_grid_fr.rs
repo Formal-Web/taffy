@@ -2,8 +2,8 @@
 
 use taffy::compute::grid_fr_research::{
     GridFrAxisInput, GridFrTrackInput, PreparedGridBatch, research_supported, solve_axis_dispatch, solve_axis_research,
-    solve_axis_stock, solve_batch_dispatch, solve_batch_dispatch_parallel, solve_batch_stock, start_capture,
-    stop_capture,
+    solve_axis_research_within_unit_parallel, solve_axis_stock, solve_batch_dispatch, solve_batch_dispatch_parallel,
+    solve_batch_stock, start_capture, stop_capture,
 };
 use taffy::prelude::*;
 
@@ -294,13 +294,37 @@ fn gpu_batch_matches_stock_on_supported_axes() {
     }
 
     // Explicit serial/workgroup kernels and Auto dispatch on a larger axis.
-    let serial_inputs = vec![line_in_domain(100, &mut rng), line_in_domain(200, &mut rng)];
+    let serial_inputs = vec![line_in_domain(4, &mut rng), line_in_domain(100, &mut rng), line_in_domain(200, &mut rng)];
     for kernel in [GpuGridFrKernel::Auto, GpuGridFrKernel::SerialPerAxis, GpuGridFrKernel::WorkgroupPerAxis] {
         let outputs = solver.solve_batch_timed_with_kernel(&serial_inputs, kernel).0;
         for (index, input) in serial_inputs.iter().enumerate() {
             let actual = outputs[index].as_ref().expect("supported axis should have GPU output");
             let expected = solve_axis_stock(input);
             assert_output_close(actual, &expected, &format!("GPU kernel {kernel:?} axis {index}"));
+        }
+    }
+}
+
+#[test]
+fn within_unit_parallel_sweep_matches_stock() {
+    let mut rng = Rng(0x0bad_f00d_8765_4321);
+    for track_count in [1usize, 3, 4, 16, 64, 100] {
+        let input = line_in_domain(track_count, &mut rng);
+        let expected = solve_axis_stock(&input);
+        for threads in [1usize, 2, 4] {
+            let actual = solve_axis_research_within_unit_parallel(&input, threads)
+                .expect("supported input should solve with within-axis worker");
+            assert_output_close(&actual, &expected, &format!("within-axis {threads} threads ({track_count} tracks)"));
+        }
+    }
+    for _ in 0..50 {
+        let track_count = 1 + rng.below(120);
+        let input = line_in_domain(track_count, &mut rng);
+        let expected = solve_axis_stock(&input);
+        for threads in [2usize, 4] {
+            let actual = solve_axis_research_within_unit_parallel(&input, threads)
+                .expect("supported input should solve with within-axis worker");
+            assert_output_close(&actual, &expected, "random within-axis parallel");
         }
     }
 }

@@ -107,7 +107,7 @@ fn heap_sort_events(base: u32, len: u32) {
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
-    let line_index = global_id.x;
+    let line_index = global_id.x + u32(params[2]);
     let line_count = u32(params[0]);
     if (line_index >= line_count) {
         return;
@@ -557,62 +557,73 @@ pub struct GpuFlexSolver {
     parallel_bind_group_layout: wgpu::BindGroupLayout,
 }
 
+pub(crate) struct FlexPipelines {
+    pub(crate) pipeline: wgpu::ComputePipeline,
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) parallel_pipeline: wgpu::ComputePipeline,
+    pub(crate) parallel_bind_group_layout: wgpu::BindGroupLayout,
+}
+
+pub(crate) fn create_flex_pipelines(device: &wgpu::Device) -> FlexPipelines {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("flex_research_gpu_shader"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+    let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("flex_research_gpu_bind_group_layout"),
+        entries: &[
+            storage_entry(0, true),
+            storage_entry(1, true),
+            storage_entry(2, false),
+            storage_entry(3, false),
+            storage_entry(4, true),
+        ],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("flex_research_gpu_pipeline_layout"),
+        bind_group_layouts: &[Some(&bind_group_layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("flex_research_gpu_pipeline"),
+        layout: Some(&pipeline_layout),
+        module: &shader,
+        entry_point: Some("main"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    });
+
+    let parallel_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("flex_research_gpu_parallel_shader"),
+        source: wgpu::ShaderSource::Wgsl(PARALLEL_SHADER.into()),
+    });
+    let parallel_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("flex_research_gpu_parallel_bind_group_layout"),
+        entries: &[storage_entry(0, true), storage_entry(1, true), storage_entry(2, false), storage_entry(3, true)],
+    });
+    let parallel_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("flex_research_gpu_parallel_pipeline_layout"),
+        bind_group_layouts: &[Some(&parallel_bind_group_layout)],
+        immediate_size: 0,
+    });
+    let parallel_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("flex_research_gpu_parallel_pipeline"),
+        layout: Some(&parallel_pipeline_layout),
+        module: &parallel_shader,
+        entry_point: Some("main"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    });
+
+    FlexPipelines { pipeline, bind_group_layout, parallel_pipeline, parallel_bind_group_layout }
+}
+
 impl GpuFlexSolver {
     /// Create a headless wgpu device and the one-pass compute pipeline.
     pub fn new() -> Result<Self, String> {
         let lab = GpuLab::new("flex_research_gpu")?;
-        let device = &lab.device;
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("flex_research_gpu_shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("flex_research_gpu_bind_group_layout"),
-            entries: &[
-                storage_entry(0, true),
-                storage_entry(1, true),
-                storage_entry(2, false),
-                storage_entry(3, false),
-                storage_entry(4, true),
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("flex_research_gpu_pipeline_layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("flex_research_gpu_pipeline"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
-
-        let parallel_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("flex_research_gpu_parallel_shader"),
-            source: wgpu::ShaderSource::Wgsl(PARALLEL_SHADER.into()),
-        });
-        let parallel_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("flex_research_gpu_parallel_bind_group_layout"),
-            entries: &[storage_entry(0, true), storage_entry(1, true), storage_entry(2, false), storage_entry(3, true)],
-        });
-        let parallel_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("flex_research_gpu_parallel_pipeline_layout"),
-            bind_group_layouts: &[Some(&parallel_bind_group_layout)],
-            immediate_size: 0,
-        });
-        let parallel_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("flex_research_gpu_parallel_pipeline"),
-            layout: Some(&parallel_pipeline_layout),
-            module: &parallel_shader,
-            entry_point: Some("main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
-
+        let FlexPipelines { pipeline, bind_group_layout, parallel_pipeline, parallel_bind_group_layout } =
+            create_flex_pipelines(&lab.device);
         Ok(Self { lab, pipeline, bind_group_layout, parallel_pipeline, parallel_bind_group_layout })
     }
 
@@ -657,17 +668,34 @@ impl GpuFlexSolver {
         }
         let measure_timestamps = measure_timestamps && self.lab.has_timestamps();
 
+        let mut workgroup_indices = Vec::new();
+        let mut serial_indices = Vec::new();
+        for &index in &supported_indices {
+            let item_count = inputs[index].items.len();
+            let use_workgroup = match kernel {
+                GpuFlexKernel::Auto => item_count >= PARALLEL_MIN_ITEMS && item_count <= PARALLEL_MAX_ITEMS,
+                GpuFlexKernel::SerialPerLine => false,
+                GpuFlexKernel::WorkgroupPerLine => item_count <= PARALLEL_MAX_ITEMS,
+            };
+            if use_workgroup {
+                workgroup_indices.push(index);
+            } else {
+                serial_indices.push(index);
+            }
+        }
+        let workgroup_count = workgroup_indices.len();
+        let serial_count = serial_indices.len();
+        supported_indices = workgroup_indices.into_iter().chain(serial_indices).collect();
+
         let mut item_data: Vec<f32> = Vec::new();
         let mut line_data: Vec<f32> = Vec::new();
         let mut line_item_starts: Vec<(usize, usize)> = Vec::with_capacity(supported_indices.len());
         let mut total_items = 0usize;
         let mut max_items = 0usize;
-        let mut min_items = usize::MAX;
         for &index in &supported_indices {
             let line = &inputs[index];
             let start = total_items;
             max_items = max_items.max(line.items.len());
-            min_items = min_items.min(line.items.len());
             for item in &line.items {
                 item_data.push(item.flex_basis);
                 item_data.push(item.flex_grow);
@@ -687,7 +715,7 @@ impl GpuFlexSolver {
         }
         let line_count = supported_indices.len();
         let max_events = max_items * 2;
-        let params_data = vec![line_count as f32, max_events as f32];
+        let params_data = vec![line_count as f32, max_events as f32, workgroup_count as f32];
 
         let item_bytes = f32s_to_bytes(&item_data);
         let line_bytes = f32s_to_bytes(&line_data);
@@ -702,19 +730,12 @@ impl GpuFlexSolver {
             &vec![0u8; output_bytes_len],
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
-        let use_parallel = match kernel {
-            GpuFlexKernel::Auto => max_items <= PARALLEL_MAX_ITEMS && min_items >= PARALLEL_MIN_ITEMS,
-            GpuFlexKernel::SerialPerLine => false,
-            GpuFlexKernel::WorkgroupPerLine => max_items <= PARALLEL_MAX_ITEMS,
-        };
-        let scratch_buffer = if use_parallel {
-            None
-        } else {
-            Some(self.lab.create_storage_buffer("scratch", &vec![0u8; scratch_bytes_len], wgpu::BufferUsages::STORAGE))
-        };
+        let scratch_buffer = (serial_count > 0).then(|| {
+            self.lab.create_storage_buffer("scratch", &vec![0u8; scratch_bytes_len], wgpu::BufferUsages::STORAGE)
+        });
         let params_buffer = self.lab.create_storage_buffer("params", &params_bytes, wgpu::BufferUsages::STORAGE);
 
-        let bind_group = if use_parallel {
+        let parallel_bind_group = (workgroup_count > 0).then(|| {
             self.lab.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("flex_research_gpu_parallel_bind_group"),
                 layout: &self.parallel_bind_group_layout,
@@ -725,7 +746,8 @@ impl GpuFlexSolver {
                     bind_group_entry(3, &params_buffer),
                 ],
             })
-        } else {
+        });
+        let serial_bind_group = (serial_count > 0).then(|| {
             self.lab.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("flex_research_gpu_bind_group"),
                 layout: &self.bind_group_layout,
@@ -737,7 +759,7 @@ impl GpuFlexSolver {
                     bind_group_entry(4, &params_buffer),
                 ],
             })
-        };
+        });
 
         let mut encoder = self
             .lab
@@ -749,14 +771,15 @@ impl GpuFlexSolver {
                 label: Some("flex_research_gpu_pass"),
                 timestamp_writes,
             });
-            if use_parallel {
+            if let Some(bind_group) = &parallel_bind_group {
                 pass.set_pipeline(&self.parallel_pipeline);
-                pass.set_bind_group(0, &bind_group, &[]);
-                pass.dispatch_workgroups(line_count as u32, 1, 1);
-            } else {
+                pass.set_bind_group(0, bind_group, &[]);
+                pass.dispatch_workgroups(workgroup_count as u32, 1, 1);
+            }
+            if let Some(bind_group) = &serial_bind_group {
                 pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &bind_group, &[]);
-                pass.dispatch_workgroups((line_count as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
+                pass.set_bind_group(0, bind_group, &[]);
+                pass.dispatch_workgroups((serial_count as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
             }
         }
         let staging_buffer = self.lab.device.create_buffer(&wgpu::BufferDescriptor {

@@ -34,6 +34,7 @@ MODELS=(
     "MC_GridFrNoInitBarrier:fail"
     "MC_GridFrNoReduceBarrier:fail"
     "MC_GridFrNoHypBarrier:fail"
+    "MC_GridFrNoValidBarrier:fail"
 )
 
 if [[ $# -gt 0 ]]; then
@@ -41,7 +42,7 @@ if [[ $# -gt 0 ]]; then
     for model in "$@"; do
         case "$model" in
             MC_GridFr|MC_GridFrSweep|MC_GridFrWorkgroup) MODELS+=("$model:pass") ;;
-            MC_GridFrNoInitBarrier|MC_GridFrNoReduceBarrier|MC_GridFrNoHypBarrier) MODELS+=("$model:fail") ;;
+            MC_GridFrNoInitBarrier|MC_GridFrNoReduceBarrier|MC_GridFrNoHypBarrier|MC_GridFrNoValidBarrier) MODELS+=("$model:fail") ;;
             *) echo "unknown model: $model" >&2; exit 1 ;;
         esac
     done

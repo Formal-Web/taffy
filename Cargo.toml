@@ -132,6 +132,11 @@ name = "grid_fr_research_bench"
 path = "research/grid-fr/bench.rs"
 required-features = ["research-grid-fr"]
 
+[[example]]
+name = "mixed_wave_bench"
+path = "research/wave/bench.rs"
+required-features = ["research-flex-gpu", "research-grid-fr-gpu"]
+
 [workspace]
 members = [
     "scripts/gentest",

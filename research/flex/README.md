@@ -59,8 +59,9 @@ default.
     parallel, runs a shared-memory bitonic sort, block prefix scans for slope
     and area, and an atomic max to pick the fitting breakpoint; handles up to
     128 items per line (256 events);
-  `Auto` dispatches workgroup-per-line when every line has 80..=128 items and
-  serial-per-line otherwise. Lines outside the one-pass domain return `None`.
+  `Auto` splits mixed batches within one submission, using workgroup-per-line
+  for lines with 80..=128 items and serial-per-line for shorter or longer
+  lines. Lines outside the one-pass domain return `None`.
   The workgroup phases and their barriers are modeled by `FlexWorkgroup.tla`;
   the event sweep shared by CPU and serial GPU is modeled by `FlexSweep.tla`.
 
@@ -120,14 +121,11 @@ host marshalling and dispatch roundtrip are deferred to the shared wave/arena
 integration design. The CPU figures exclude preparation, allocations and thread
 setup. CPU work remains the baseline and fallback.
 
-Open candidate work: CPU parallel inside one flex line (threads/SIMD/persistent
-pool) is not yet measured; the current parallel CPU path only batches lines.
-For the GPU kernels: split mixed-line batches so short lines stay on
-serial-per-line and long lines use workgroup-per-line; extend the workgroup
-kernel past 128 items without falling back to serial; reduce the bitonic-sort
-barrier count or replace it with a shorter scan/sort; test larger batches and
-more GPU backends; and feed the kernels into the cross-algorithm wave/batch
-arena described in `research/README.md`.
+Open candidate work: test a persistent within-line CPU pool or SIMD
+formulation; extend the workgroup kernel past 128 items without falling back to
+serial; reduce the bitonic-sort barrier count or replace it with a shorter
+scan/sort; test larger batches and more GPU backends; and integrate with the
+grid subject in the shared wave/arena experiment (`research/wave`).
 
 ## Correctness checks
 
@@ -136,10 +134,11 @@ arena described in `research/README.md`.
   - all 79,056 exact-scaled inputs of the `MC_OnePass` TLA+ domain against
     stock (max observed difference 0.000977), and
   - random `f32` inputs in and outside the supported domain, the large-grow
-    regression and grow-total fallback boundary, batch/parallel paths, captured
-    real Taffy lines, and the GPU batch against stock when `research-flex-gpu`
-    is enabled. With the GPU feature the workgroup-per-line kernel is checked
-    for every line length from 1 through 128 items.
+    regression and grow-total fallback boundary, batch/parallel paths,
+    within-line CPU parallel, captured real Taffy lines, and the GPU batch
+    against stock when `research-flex-gpu` is enabled. With the GPU feature the
+    workgroup-per-line kernel is checked for every line length from 1 through
+    128 items and mixed batches split across both kernels.
 - The stage differential comparison rule is absolute error <= 0.1 px (the same
   tolerance as the XML fixtures) on both output fields, with exact equality
   required on the stock fallback path.
@@ -159,9 +158,14 @@ one-pass sequential, one-pass parallel across lines, and (with the GPU feature)
 the GPU batch with explicit serial-per-line and workgroup-per-line kernels.
 The report uses timestamp queries around the GPU compute pass only, excluding
 upload/readback/marshalling. Measured results on an 8-thread host: the
-event-sweep CPU candidate is 1.35x over stock on captured supported lines and
-1.35x on 100-item lines; parallel CPU across lines is 1.90x on captured
-supported lines and 3.61x on 100-item lines. GPU serial-per-line is 15.3x over
-stock on captured supported lines (4.6 ns/line), 10.8x on 4-item lines (6.4
-ns/line), and 6.27x on 100-item lines (630 ns/line); GPU workgroup-per-line is
-6.12x on 100-item lines (645 ns/line).
+event-sweep CPU candidate is 1.27x over stock on captured supported lines and
+1.44x on 100-item lines; parallel CPU across lines is 1.82x on captured
+supported lines and 4.91x on 100-item lines. GPU serial-per-line is 6.38x over
+stock on captured supported lines (9.9 ns/line), 12.77x on 4-item lines (6.5
+ns/line), and 6.33x on 100-item lines (630 ns/line); GPU workgroup-per-line is
+6.20x on 100-item lines (643 ns/line).
+
+Within-line CPU parallel with threads spawned per line is a measured dead end:
+58-88 us/line versus 77 ns/line (4 items) and 2.4 us/line (100 items)
+sequential, because thread creation and synchronization dominate. A persistent
+within-line pool or SIMD formulation is still untested.

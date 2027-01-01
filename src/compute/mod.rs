@@ -58,6 +58,9 @@ pub use self::grid::grid_fr_research;
 #[cfg(feature = "research-grid-fr-gpu")]
 pub mod grid_fr_research_gpu;
 
+#[cfg(all(feature = "research-flex-gpu", feature = "research-grid-fr-gpu"))]
+pub mod research_wave_gpu;
+
 #[cfg(any(feature = "research-flex-gpu", feature = "research-grid-fr-gpu"))]
 pub(crate) mod research_gpu;
 

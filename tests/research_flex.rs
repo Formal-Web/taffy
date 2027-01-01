@@ -2,8 +2,8 @@
 
 use taffy::compute::flex_research::{
     FlexItemInput, FlexItemOutput, FlexLineInput, PreparedFlexBatch, onepass_supported, solve_batch_research,
-    solve_batch_research_parallel, solve_batch_stock, solve_line_onepass, solve_line_research, solve_line_stock,
-    start_capture, stop_capture,
+    solve_batch_research_parallel, solve_batch_stock, solve_line_onepass, solve_line_onepass_within_unit_parallel,
+    solve_line_research, solve_line_stock, start_capture, stop_capture,
 };
 use taffy::prelude::*;
 
@@ -448,13 +448,38 @@ fn gpu_batch_matches_stock_on_supported_lines() {
 
     // Lines over the workgroup limit still produce correct output through the
     // serial fallback, including in mixed batches.
-    let serial_inputs = vec![line_in_domain(100, true), line_in_domain(200, true)];
+    let serial_inputs = vec![line_in_domain(4, true), line_in_domain(100, true), line_in_domain(200, true)];
     for kernel in [GpuFlexKernel::Auto, GpuFlexKernel::SerialPerLine, GpuFlexKernel::WorkgroupPerLine] {
         let outputs = solver.solve_batch_timed_with_kernel(&serial_inputs, kernel).0;
         for (index, input) in serial_inputs.iter().enumerate() {
             let actual = outputs[index].as_ref().expect("supported line should have GPU output");
             let expected = solve_line_stock(input);
             assert_output_close(actual, &expected, &format!("GPU kernel {kernel:?} line {index}"));
+        }
+    }
+}
+
+#[test]
+fn within_unit_parallel_onepass_matches_stock() {
+    let mut rng = Rng(0x0bad_f00d_1234_5678);
+    for item_count in [1usize, 3, 16, 64, 65, 100, 200] {
+        let input = line_in_domain(item_count, item_count % 2 == 0);
+        assert!(onepass_supported(&input));
+        let expected = solve_line_stock(&input);
+        for threads in [1usize, 2, 4] {
+            let actual = solve_line_onepass_within_unit_parallel(&input, threads)
+                .expect("supported input should solve with within-line worker");
+            assert_output_close(&actual, &expected, &format!("within-line {threads} threads ({item_count} items)"));
+        }
+    }
+    for _ in 0..50 {
+        let item_count = 1 + rng.below(120);
+        let input = line_in_domain(item_count, rng.below(2) == 0);
+        let expected = solve_line_stock(&input);
+        for threads in [2usize, 4] {
+            let actual = solve_line_onepass_within_unit_parallel(&input, threads)
+                .expect("supported input should solve with within-line worker");
+            assert_output_close(&actual, &expected, "random within-line parallel");
         }
     }
 }

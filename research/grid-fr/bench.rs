@@ -12,7 +12,8 @@ use std::hint::black_box;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use taffy::compute::grid_fr_research::{
-    GridFrAxisInput, GridFrTrackInput, PreparedGridBatch, research_supported, start_capture, stop_capture,
+    GridFrAxisInput, GridFrTrackInput, PreparedGridBatch, research_supported, solve_axis_research_within_unit_parallel,
+    start_capture, stop_capture,
 };
 #[cfg(feature = "research-grid-fr-gpu")]
 use taffy::compute::grid_fr_research_gpu::{GpuGridFrKernel, GpuGridFrSolver};
@@ -279,6 +280,36 @@ fn report_suite(name: &str, lines: &[GridFrAxisInput], iterations: usize, thread
     );
 }
 
+fn report_within_unit_cpu() {
+    let mut rng = Rng(0x1a2b_3c4d_5e6f_7799);
+    println!("within-axis CPU parallel candidate (threads spawned per axis, 2 trials):");
+    for track_count in [4usize, 100] {
+        let lines: Vec<_> = (0..128).map(|_| in_domain_axis(track_count, &mut rng)).collect();
+        let sequential = measure_prepared_sequential(&lines, false, 2);
+        let seq_ns = sequential.as_secs_f64() * 1e9 / lines.len() as f64;
+        let mut best_two = Duration::MAX;
+        let mut best_four = Duration::MAX;
+        for _ in 0..2 {
+            let start = Instant::now();
+            for line in &lines {
+                black_box(solve_axis_research_within_unit_parallel(line, 2).expect("supported axis"));
+            }
+            best_two = best_two.min(start.elapsed());
+            let start = Instant::now();
+            for line in &lines {
+                black_box(solve_axis_research_within_unit_parallel(line, 4).expect("supported axis"));
+            }
+            best_four = best_four.min(start.elapsed());
+        }
+        println!(
+            "  {track_count:>3} tracks: sequential {:.1} ns/axis, within-axis 2 threads {:.1} ns/axis, 4 threads {:.1} ns/axis",
+            seq_ns,
+            best_two.as_secs_f64() * 1e9 / lines.len() as f64,
+            best_four.as_secs_f64() * 1e9 / lines.len() as f64,
+        );
+    }
+}
+
 #[cfg(feature = "research-grid-fr-gpu")]
 fn report_gpu_suite(name: &str, lines: &[GridFrAxisInput], iterations: usize, threads: usize) {
     let solver = match GpuGridFrSolver::new() {
@@ -418,6 +449,7 @@ fn main() {
 
     let long_lines: Vec<_> = (0..2_000).map(|_| in_domain_axis(100, &mut rng)).collect();
     report_suite("synthetic 100-track axes", &long_lines, 5, threads);
+    report_within_unit_cpu();
 
     #[cfg(feature = "research-grid-fr-gpu")]
     {

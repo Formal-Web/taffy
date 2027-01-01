@@ -263,6 +263,101 @@ pub fn solve_axis_research(input: &GridFrAxisInput) -> Option<Vec<f32>> {
     }
 }
 
+/// Run the candidate with CPU parallelism inside one axis: track event
+/// collection and final updates are chunked across threads, while sorting and
+/// the threshold sweep stay serial.
+pub fn solve_axis_research_within_unit_parallel(input: &GridFrAxisInput, threads: usize) -> Option<Vec<f32>> {
+    if !input_supported(input) {
+        return None;
+    }
+    if input.tracks.is_empty() {
+        return Some(Vec::new());
+    }
+    let threads = threads.max(1).min(input.tracks.len());
+    let chunk_size = input.tracks.len().div_ceil(threads);
+
+    let partials: Vec<(f32, f32, f32, Vec<FrEvent>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = input
+            .tracks
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut base_sum = 0.0f32;
+                    let mut used = 0.0f32;
+                    let mut flex_sum = 0.0f32;
+                    let mut events = Vec::new();
+                    for track in chunk {
+                        base_sum += track.base_size;
+                        if let Some(factor) = track.flex_factor {
+                            if factor > 0.0 {
+                                flex_sum += factor;
+                                events.push(FrEvent {
+                                    threshold: track.base_size / factor,
+                                    base: track.base_size,
+                                    factor,
+                                });
+                            } else {
+                                used += track.base_size;
+                            }
+                        } else {
+                            used += track.base_size;
+                        }
+                    }
+                    (base_sum, used, flex_sum, events)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|handle| handle.join().expect("within-axis worker panicked")).collect()
+    });
+
+    let mut base_sum = 0.0f32;
+    let mut used = 0.0f32;
+    let mut flex_sum = 0.0f32;
+    let mut events = Vec::new();
+    for (chunk_base_sum, chunk_used, chunk_flex_sum, mut chunk_events) in partials {
+        base_sum += chunk_base_sum;
+        used += chunk_used;
+        flex_sum += chunk_flex_sum;
+        events.append(&mut chunk_events);
+    }
+    if input.available_space - base_sum <= 0.0 {
+        return Some(input.tracks.iter().map(|track| track.base_size).collect());
+    }
+    events.sort_unstable_by(|left, right| {
+        right.threshold.partial_cmp(&left.threshold).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut fr = (input.available_space - used) / f32_max(flex_sum, 1.0);
+    for event in events.iter() {
+        if event.threshold > fr {
+            used += event.base;
+            flex_sum -= event.factor;
+            fr = (input.available_space - used) / f32_max(flex_sum, 1.0);
+        } else {
+            break;
+        }
+    }
+
+    let chunk_outputs: Vec<Vec<f32>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = input
+            .tracks
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|track| match track.flex_factor {
+                            Some(factor) => f32_max(track.base_size, factor * fr),
+                            None => track.base_size,
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|handle| handle.join().expect("within-axis output worker panicked")).collect()
+    });
+    Some(chunk_outputs.into_iter().flatten().collect())
+}
+
 /// Run the research dispatch path (candidate when supported, stock otherwise).
 pub fn solve_axis_dispatch(input: &GridFrAxisInput) -> Vec<f32> {
     if let Some(output) = solve_axis_research(input) { output } else { solve_axis_stock(input) }

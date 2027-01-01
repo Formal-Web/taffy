@@ -15,6 +15,11 @@ pub(crate) struct GpuLab {
 impl GpuLab {
     /// Create a headless high-performance device with timestamps when available.
     pub(crate) fn new(label: &str) -> Result<Self, String> {
+        Self::new_with_timestamp_count(label, 2)
+    }
+
+    /// Create a headless high-performance device with `timestamp_count` timestamp slots.
+    pub(crate) fn new_with_timestamp_count(label: &str, timestamp_count: u32) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -35,7 +40,7 @@ impl GpuLab {
             Some(device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("research_gpu_timestamps"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 2,
+                count: timestamp_count,
             }))
         } else {
             None
@@ -51,13 +56,22 @@ impl GpuLab {
 
     /// Timestamp writes for a compute pass when timing is requested and supported.
     pub(crate) fn timestamp_writes(&self, enabled: bool) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        self.timestamp_writes_pair(enabled, 0)
+    }
+
+    /// Timestamp writes for the timestamp pair starting at `first_index`.
+    pub(crate) fn timestamp_writes_pair(
+        &self,
+        enabled: bool,
+        first_index: u32,
+    ) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
         if !enabled {
             return None;
         }
         self.query_set.as_ref().map(|query_set| wgpu::ComputePassTimestampWrites {
             query_set,
-            beginning_of_pass_write_index: Some(0),
-            end_of_pass_write_index: Some(1),
+            beginning_of_pass_write_index: Some(first_index),
+            end_of_pass_write_index: Some(first_index + 1),
         })
     }
 
@@ -67,10 +81,22 @@ impl GpuLab {
         encoder: &mut wgpu::CommandEncoder,
         enabled: bool,
     ) -> Option<wgpu::Buffer> {
+        self.encode_timestamp_resolve_pairs(encoder, enabled, 1)
+    }
+
+    /// Encode resolve/copy commands for `pair_count` timestamp pairs.
+    pub(crate) fn encode_timestamp_resolve_pairs(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        enabled: bool,
+        pair_count: u32,
+    ) -> Option<wgpu::Buffer> {
         if !enabled {
             return None;
         }
         let query_set = self.query_set.as_ref()?;
+        let query_count = pair_count * 2;
+        let bytes = query_count as u64 * 8;
         let resolve_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("research_gpu_timestamp_resolve"),
             size: 256,
@@ -83,8 +109,8 @@ impl GpuLab {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        encoder.resolve_query_set(query_set, 0..2, &resolve_buffer, 0);
-        encoder.copy_buffer_to_buffer(&resolve_buffer, 0, &readback_buffer, 0, 16);
+        encoder.resolve_query_set(query_set, 0..query_count, &resolve_buffer, 0);
+        encoder.copy_buffer_to_buffer(&resolve_buffer, 0, &readback_buffer, 0, bytes);
         Some(readback_buffer)
     }
 
@@ -120,21 +146,29 @@ impl GpuLab {
         readback_buffer: &wgpu::Buffer,
         receiver: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     ) -> Option<f64> {
+        self.read_timestamp_pairs(readback_buffer, receiver, 1)?.first().copied()
+    }
+
+    /// Read `pair_count` timestamp pairs in nanoseconds.
+    pub(crate) fn read_timestamp_pairs(
+        &self,
+        readback_buffer: &wgpu::Buffer,
+        receiver: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+        pair_count: u32,
+    ) -> Option<Vec<f64>> {
         receiver.recv().ok()?.ok()?;
-        let timestamps = {
-            let mapped_range = readback_buffer.slice(..16).get_mapped_range().expect("timestamp range available");
-            let mut bytes = [0u8; 16];
-            bytes.copy_from_slice(&mapped_range);
-            [
-                u64::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]),
-                u64::from_ne_bytes([
-                    bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-                ]),
-            ]
+        let byte_len = pair_count as usize * 16;
+        let timestamps: Vec<u64> = {
+            let mapped_range =
+                readback_buffer.slice(..byte_len as u64).get_mapped_range().expect("timestamp range available");
+            mapped_range
+                .chunks_exact(8)
+                .map(|chunk| u64::from_ne_bytes(chunk.try_into().expect("timestamp word")))
+                .collect()
         };
         readback_buffer.unmap();
-        let ticks = timestamps[1].wrapping_sub(timestamps[0]);
-        Some(ticks as f64 * f64::from(self.queue.get_timestamp_period()))
+        let period = f64::from(self.queue.get_timestamp_period());
+        Some(timestamps.chunks_exact(2).map(|pair| pair[1].wrapping_sub(pair[0]) as f64 * period).collect())
     }
 
     /// Create a 4-byte-aligned, zero-padded storage/other buffer from bytes.
@@ -166,6 +200,19 @@ pub(crate) fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLay
 
 pub(crate) fn bind_group_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+}
+
+pub(crate) fn bind_group_entry_slice(
+    binding: u32,
+    buffer: &wgpu::Buffer,
+    offset_bytes: usize,
+    size_bytes: usize,
+) -> wgpu::BindGroupEntry<'_> {
+    let size = core::num::NonZeroU64::new(size_bytes.max(4) as u64);
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: offset_bytes as u64, size }),
+    }
 }
 
 pub(crate) fn f32s_to_bytes(values: &[f32]) -> Vec<u8> {

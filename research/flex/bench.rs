@@ -12,7 +12,8 @@ use std::hint::black_box;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use taffy::compute::flex_research::{
-    FlexItemInput, FlexItemOutput, FlexLineInput, PreparedFlexBatch, onepass_supported, start_capture, stop_capture,
+    FlexItemInput, FlexItemOutput, FlexLineInput, PreparedFlexBatch, onepass_supported,
+    solve_line_onepass_within_unit_parallel, start_capture, stop_capture,
 };
 #[cfg(feature = "research-flex-gpu")]
 use taffy::compute::flex_research_gpu::{GpuFlexKernel, GpuFlexSolver};
@@ -312,6 +313,36 @@ fn report_suite(name: &str, lines: &[FlexLineInput], iterations: usize, threads:
     );
 }
 
+fn report_within_unit_cpu() {
+    let mut rng = Rng(0x1a2b_3c4d_5e6f_7788);
+    println!("within-line CPU parallel candidate (threads spawned per line, 2 trials):");
+    for item_count in [4usize, 100] {
+        let lines: Vec<_> = (0..128).map(|_| in_domain_line(item_count, &mut rng)).collect();
+        let sequential = measure_prepared_sequential(&lines, false, 2);
+        let seq_ns = sequential.as_secs_f64() * 1e9 / lines.len() as f64;
+        let mut best_two = Duration::MAX;
+        let mut best_four = Duration::MAX;
+        for _ in 0..2 {
+            let start = Instant::now();
+            for line in &lines {
+                black_box(solve_line_onepass_within_unit_parallel(line, 2).expect("supported line"));
+            }
+            best_two = best_two.min(start.elapsed());
+            let start = Instant::now();
+            for line in &lines {
+                black_box(solve_line_onepass_within_unit_parallel(line, 4).expect("supported line"));
+            }
+            best_four = best_four.min(start.elapsed());
+        }
+        println!(
+            "  {item_count:>3} items: sequential {:.1} ns/line, within-line 2 threads {:.1} ns/line, 4 threads {:.1} ns/line",
+            seq_ns,
+            best_two.as_secs_f64() * 1e9 / lines.len() as f64,
+            best_four.as_secs_f64() * 1e9 / lines.len() as f64,
+        );
+    }
+}
+
 #[cfg(feature = "research-flex-gpu")]
 fn report_gpu_suite(name: &str, lines: &[FlexLineInput], iterations: usize, threads: usize) {
     let solver = match GpuFlexSolver::new() {
@@ -446,6 +477,7 @@ fn main() {
 
     let long_lines: Vec<_> = (0..2_000).map(|_| in_domain_line(100, &mut rng)).collect();
     report_suite("synthetic 100-item lines", &long_lines, 5, threads);
+    report_within_unit_cpu();
 
     #[cfg(feature = "research-flex-gpu")]
     {

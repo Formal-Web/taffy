@@ -191,11 +191,11 @@ contract, packing, and crossover measurements. What should carry over between
 subjects is the GPU lab and the selection rules:
 
 - **Shared GPU lab.** Device creation, queue/poll handling, timestamp timing,
-  buffer collection/dispatch, and WGSL primitives (reductions, prefix scans,
-  bitonic/heap sorts, atomic slot allocation, compaction, event sweeps) live in
-  `src/compute/research_gpu.rs`. A new subject adds kernels, pack/unpack,
-  capture, tests and TLA models; it does not start a new harness or copy device
-  setup.
+  buffer collection/dispatch and arena helpers live in
+  `src/compute/research_gpu.rs`. Reusable WGSL primitives live beside the
+  kernels until a second kernel needs the same primitive, then move into the
+  shared lab. A new subject adds kernels, pack/unpack, capture, tests and TLA
+  models; it does not start a new harness or copy device setup.
 - **Algorithm-specific shape.** Kernel granularity is a measured property of
   the subject's independent unit, not a house style. The flex result — one
   invocation per line wins for short lines and a workgroup per line only wins
@@ -380,15 +380,24 @@ MC_OnePass`.
 `GridFr.tla` is the reference for CSS Grid 1 §11.7 *Expand Flexible Tracks* with
 a definite available space. `GridFrSweep.tla` models the sorted `base / factor`
 threshold sweep used by the CPU candidate, and `GridFrWorkgroup.tla` models the
-workgroup-per-axis GPU kernel's parallel selection, reduction and shared `fr`
-publication with a switch for each barrier.
+workgroup-per-axis GPU kernel's parallel selection, reduction, validity check,
+early exit and shared `fr` publication with a switch for each barrier.
 
 `research/grid-fr/README.md` describes the candidate implementations, supported
 domain, correctness checks, and benchmark harness.
 
 Run all checks with `research/grid-fr/verify.sh`. The runner expects `MC_GridFr`,
-`MC_GridFrSweep`, and `MC_GridFrWorkgroup` to pass, and the three barrier-off
+`MC_GridFrSweep`, and `MC_GridFrWorkgroup` to pass, and the four barrier-off
 controls (`MC_GridFrNoInitBarrier`, `MC_GridFrNoReduceBarrier`,
-`MC_GridFrNoHypBarrier`) to produce a `SameAsReference` counterexample. To run
-one configuration, pass its name, for example `research/grid-fr/verify.sh
-MC_GridFrSweep`.
+`MC_GridFrNoHypBarrier`, `MC_GridFrNoValidBarrier`) to produce a
+`SameAsReference` counterexample. To run one configuration, pass its name, for
+example `research/grid-fr/verify.sh MC_GridFrSweep`.
+
+### Mixed two-subject wave (`research/wave`)
+
+`src/compute/research_wave_gpu.rs` and `research/wave/bench.rs` run captured flex
+lines and grid axes through one shared storage-buffer arena in a single command
+submission, with the flex dependency wave before the grid wave and one staging
+readback. `tests/research_wave.rs` checks each wave's stage outputs against
+stock. See `research/wave/README.md` for measured transfer/wall overlap and
+limits.
