@@ -27,10 +27,16 @@ default.
   (input/output structs, capture hooks, stock/c candidate/batch/parallel
   entry points). When enabled, `resolve_flexible_lengths` calls the one-pass
   solver for lines in its supported domain and falls back to stock otherwise.
-- `research-flex-gpu` — adds `compute::flex_research_gpu::GpuFlexSolver`, a
-  `wgpu` compute pipeline that runs the same one-pass event-sweep solver for
-  batches of supported lines (one invocation per line, heap-sorted event
-  scratch), plus the CPU fallback result shape for unsupported lines.
+- `research-flex-gpu` — adds `compute::flex_research_gpu::GpuFlexSolver` with
+  two wgpu compute kernels for batches of supported lines:
+  - `SerialPerLine` — one invocation per line runs the event-sweep solver
+    (insertion sort up to 16 events, heapsort above);
+  - `WorkgroupPerLine` — one workgroup of 64 lanes per line generates events in
+    parallel, runs a shared-memory bitonic sort, block prefix scans for slope
+    and area, and an atomic max to pick the fitting breakpoint; handles up to
+    128 items per line (256 events).
+  `Auto` dispatches workgroup-per-line when every line has 80..=128 items and
+  serial-per-line otherwise. Lines outside the one-pass domain return `None`.
 
 Supported domain for the one-pass solver (other lines fall back to stock):
 growing lines with no margins or gaps, all flex grow factors >= 1, finite
@@ -77,32 +83,22 @@ path were surveyed and left intact:
 
 ## Current comparison and open prospects
 
-The two candidates are not yet comparable as a single winner:
+On the prepared-core compute comparison the GPU kernels currently beat the
+8-thread CPU core at every measured line length (roughly 2-3x at 4 items and
+~1.2-1.4x at 100 items), after excluding upload/readback and host marshalling on
+the GPU side and excluding preparation/allocations/thread setup on the CPU
+side. That makes the GPU path the leading kernel candidate, while CPU parallel
+remains the candidate that fits content-side integration without crossing a
+process boundary.
 
-- The GPU number is compute-pass time from timestamps; host marshalling and
-  readback are excluded. The CPU numbers include building internal items from
-  the public research input for every line, and the parallel path also pays
-  thread setup and allocation per chunk.
-- In the kernel-only comparison the GPU kernel is fastest on short lines
-  (captured supported 10.8 ns/line against 65.0 ns/line for 8-thread CPU) and
-  slower on 100-item lines (1047 ns/line against 673 ns/line) because the shader
-  runs one invocation per line and sorts that line's events serially. The CPU
-  candidate at 100 items is 1.51x stock single-threaded and 6.33x with 8
-  threads in the bench; its 8-thread scaling on short lines is about 1.7-3x
-  rather than 8x, consistent with per-line allocation and small independent
-  work units.
-- Open GPU work: replace the one-invocation-per-line serial sort/sweep with a
-  warp- or workgroup-per-line kernel (item-parallel breakpoint generation,
-  shared-memory sort/scan) for long lines, keep a one-thread-per-line path for
-  short lines, and measure the crossover by line length and batch size.
-- Open CPU work: measure an in-place solver operating directly on `FlexLine`
-  with a persistent pool and no per-line conversion/allocation, and measure
-  real batches from a damaged layout pass instead of repeated synthetic lines.
-- The integration boundary decides which metric matters: staying in content
-  favours an in-place CPU candidate; moving layout to graphics makes transfer
-  cost disappear and leaves the GPU kernel comparison. No final winner should
-  be chosen before both are measured on the same prebuilt inputs and on the
-  batch sizes real layouts produce.
+Open GPU work: split mixed-line batches so short lines stay on serial-per-line
+and long lines use workgroup-per-line; extend the workgroup kernel past 128
+items without falling back to serial; reduce the bitonic-sort barrier count or
+replace it with a shorter scan/sort; and test larger batches and more GPU
+backends. Open CPU work: keep an in-place `FlexLine` solver with reusable
+scratch and measure real damaged-layout batches. The integration boundary still
+decides which process runs the winner; the GPU compute numbers are the right
+comparison if layout eventually runs where the data already lives.
 
 ## Correctness checks
 

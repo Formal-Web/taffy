@@ -4078,8 +4078,36 @@ pub mod research {
         })
     }
 
+    /// Reusable breakpoint-event scratch storage.
+    struct SweepScratch {
+        /// Stack storage for small lines.
+        stack_events: [BreakpointEvent; STACK_EVENT_CAPACITY],
+        /// Heap storage for lines with more than `STACK_EVENT_CAPACITY` events.
+        heap_events: Vec<BreakpointEvent>,
+    }
+
+    impl SweepScratch {
+        /// Create empty scratch storage without allocating.
+        const fn new() -> Self {
+            Self {
+                stack_events: [BreakpointEvent { position: 0.0, slope_delta: 0.0 }; STACK_EVENT_CAPACITY],
+                heap_events: Vec::new(),
+            }
+        }
+    }
+
     /// One-pass candidate solver derived from `FlexOnePass.tla`.
     pub(super) fn try_resolve_flexible_lengths_onepass(line: &mut FlexLine, constants: &AlgoConstants) -> bool {
+        let mut scratch = SweepScratch::new();
+        try_resolve_flexible_lengths_onepass_with_scratch(line, constants, &mut scratch)
+    }
+
+    /// One-pass candidate solver using caller-provided scratch storage.
+    fn try_resolve_flexible_lengths_onepass_with_scratch(
+        line: &mut FlexLine,
+        constants: &AlgoConstants,
+        scratch: &mut SweepScratch,
+    ) -> bool {
         if !onepass_line_supported(line, constants) {
             return false;
         }
@@ -4089,16 +4117,30 @@ pub mod research {
         let max_events = items.len() * 2;
 
         let lambda = if max_events <= STACK_EVENT_CAPACITY {
-            let mut stack_events = [BreakpointEvent { position: 0.0, slope_delta: 0.0 }; STACK_EVENT_CAPACITY];
-            let (initial_total, initial_slope, total_grow, len) = collect_events(items, dir, &mut stack_events);
-            match select_lambda(inner_main_size, initial_total, initial_slope, total_grow, &mut stack_events[..len]) {
+            let (initial_total, initial_slope, total_grow, len) = collect_events(items, dir, &mut scratch.stack_events);
+            match select_lambda(
+                inner_main_size,
+                initial_total,
+                initial_slope,
+                total_grow,
+                &mut scratch.stack_events[..len],
+            ) {
                 Some(lambda) => lambda,
                 None => return false,
             }
         } else {
-            let mut heap_events = vec![BreakpointEvent { position: 0.0, slope_delta: 0.0 }; max_events];
-            let (initial_total, initial_slope, total_grow, len) = collect_events(items, dir, &mut heap_events);
-            match select_lambda(inner_main_size, initial_total, initial_slope, total_grow, &mut heap_events[..len]) {
+            if scratch.heap_events.len() < max_events {
+                scratch.heap_events.resize(max_events, BreakpointEvent { position: 0.0, slope_delta: 0.0 });
+            }
+            let (initial_total, initial_slope, total_grow, len) =
+                collect_events(items, dir, &mut scratch.heap_events[..max_events]);
+            match select_lambda(
+                inner_main_size,
+                initial_total,
+                initial_slope,
+                total_grow,
+                &mut scratch.heap_events[..len],
+            ) {
                 Some(lambda) => lambda,
                 None => return false,
             }
@@ -4112,5 +4154,104 @@ pub mod research {
             item.frozen = true;
         }
         true
+    }
+
+    /// One prepared flex line for core-algorithm measurements.
+    struct PreparedFlexLine {
+        /// The internal flex items for the line.
+        items: Vec<FlexItem>,
+        /// The constants the stage reads.
+        constants: AlgoConstants,
+        /// Whether the one-pass candidate supports this line.
+        supported: bool,
+    }
+
+    /// Prebuilt batch of flex lines for measuring the solver core without input
+    /// conversion or per-call allocations.
+    pub struct PreparedFlexBatch {
+        /// The prepared lines.
+        lines: Vec<PreparedFlexLine>,
+        /// Scratch reused across lines.
+        scratch: SweepScratch,
+        /// Number of lines the one-pass candidate supports.
+        supported_count: usize,
+    }
+
+    impl PreparedFlexBatch {
+        /// Build a prepared batch from public inputs.
+        pub fn new(inputs: &[FlexLineInput]) -> Self {
+            let mut supported_count = 0usize;
+            let lines = inputs
+                .iter()
+                .map(|input| {
+                    let constants = constants_from_input(input);
+                    let mut items = items_from_input(input);
+                    let supported = {
+                        let line = FlexLine { items: &mut items, cross_size: 0.0, offset_cross: 0.0 };
+                        onepass_line_supported(&line, &constants)
+                    };
+                    if supported {
+                        supported_count += 1;
+                    }
+                    PreparedFlexLine { items, constants, supported }
+                })
+                .collect();
+            Self { lines, scratch: SweepScratch::new(), supported_count }
+        }
+
+        /// Number of prepared lines.
+        pub fn len(&self) -> usize {
+            self.lines.len()
+        }
+
+        /// Whether the batch contains no lines.
+        pub fn is_empty(&self) -> bool {
+            self.lines.is_empty()
+        }
+
+        /// Number of lines supported by the one-pass candidate.
+        pub fn supported_count(&self) -> usize {
+            self.supported_count
+        }
+
+        /// Reset the mutable stage outputs of every line to their initial state.
+        pub fn reset(&mut self) {
+            for line in self.lines.iter_mut() {
+                let dir = line.constants.dir;
+                for item in line.items.iter_mut() {
+                    item.target_size.set_main(dir, 0.0);
+                    item.outer_target_size.set_main(dir, 0.0);
+                    item.violation = 0.0;
+                    item.frozen = false;
+                }
+            }
+        }
+
+        /// Solve every line with the stock implementation.
+        pub fn solve_stock(&mut self) {
+            for line in self.lines.iter_mut() {
+                let PreparedFlexLine { items, constants, .. } = line;
+                let mut flex_line = FlexLine { items, cross_size: 0.0, offset_cross: 0.0 };
+                resolve_flexible_lengths_stock(&mut flex_line, constants);
+            }
+        }
+
+        /// Solve every line with the research dispatch path (one-pass with stock fallback).
+        pub fn solve_research(&mut self) {
+            let PreparedFlexBatch { lines, scratch, .. } = self;
+            for line in lines.iter_mut() {
+                let PreparedFlexLine { items, constants, supported } = line;
+                let mut flex_line = FlexLine { items, cross_size: 0.0, offset_cross: 0.0 };
+                if !*supported || !try_resolve_flexible_lengths_onepass_with_scratch(&mut flex_line, constants, scratch)
+                {
+                    resolve_flexible_lengths_stock(&mut flex_line, constants);
+                }
+            }
+        }
+
+        /// Collect the observable outputs of every line.
+        pub fn outputs(&self) -> Vec<Vec<FlexItemOutput>> {
+            self.lines.iter().map(|line| outputs_from_items(&line.items, line.constants.dir)).collect()
+        }
     }
 }

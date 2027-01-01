@@ -1,7 +1,7 @@
 #![cfg(feature = "research-flex-onepass")]
 
 use taffy::compute::flex_research::{
-    FlexItemInput, FlexItemOutput, FlexLineInput, onepass_supported, solve_batch_research,
+    FlexItemInput, FlexItemOutput, FlexLineInput, PreparedFlexBatch, onepass_supported, solve_batch_research,
     solve_batch_research_parallel, solve_batch_stock, solve_line_onepass, solve_line_research, solve_line_stock,
     start_capture, stop_capture,
 };
@@ -307,6 +307,31 @@ fn batch_and_parallel_paths_match_stock() {
 }
 
 #[test]
+fn prepared_batch_core_matches_public_solutions_and_resets() {
+    let inputs: Vec<_> = (0..32).map(|index| line_in_domain(1 + index % 12, index % 2 == 0)).collect();
+    let stock_expected: Vec<_> = inputs.iter().map(solve_line_stock).collect();
+    let research_expected: Vec<_> = inputs.iter().map(solve_line_research).collect();
+
+    let mut prepared = PreparedFlexBatch::new(&inputs);
+    assert_eq!(prepared.len(), inputs.len());
+    assert_eq!(prepared.supported_count(), inputs.iter().filter(|line| onepass_supported(line)).count());
+
+    prepared.reset();
+    prepared.solve_stock();
+    for (actual, expected) in prepared.outputs().iter().zip(stock_expected.iter()) {
+        assert_output_close(actual, expected, "prepared stock core");
+    }
+
+    for _ in 0..2 {
+        prepared.reset();
+        prepared.solve_research();
+        for (actual, expected) in prepared.outputs().iter().zip(research_expected.iter()) {
+            assert_output_close(actual, expected, "prepared research core");
+        }
+    }
+}
+
+#[test]
 fn captures_real_taffy_lines_and_dispatch_matches_stock() {
     let mut tree: TaffyTree<()> = TaffyTree::new();
     let children: Vec<_> = (0..4)
@@ -346,7 +371,7 @@ fn captures_real_taffy_lines_and_dispatch_matches_stock() {
 #[cfg(feature = "research-flex-gpu")]
 #[test]
 fn gpu_batch_matches_stock_on_supported_lines() {
-    use taffy::compute::flex_research_gpu::GpuFlexSolver;
+    use taffy::compute::flex_research_gpu::{GpuFlexKernel, GpuFlexSolver};
 
     let solver = match GpuFlexSolver::new() {
         Ok(solver) => solver,
@@ -379,4 +404,19 @@ fn gpu_batch_matches_stock_on_supported_lines() {
     let actual = large_output[0].as_ref().expect("large supported line should produce GPU output");
     let expected = solve_line_stock(&large_input);
     assert_output_close(actual, &expected, "GPU large line (100 items)");
+
+    // The workgroup-per-line kernel handles lines up to its item limit; lines
+    // over the limit fall back to the serial-per-line kernel.
+    let workgroup_inputs: Vec<_> = (0..4).map(|_| line_in_domain(100, true)).collect();
+    let over_limit = line_in_domain(200, true);
+    let mut kernel_inputs = workgroup_inputs.clone();
+    kernel_inputs.push(over_limit.clone());
+    for kernel in [GpuFlexKernel::Auto, GpuFlexKernel::SerialPerLine, GpuFlexKernel::WorkgroupPerLine] {
+        let outputs = solver.solve_batch_timed_with_kernel(&kernel_inputs, kernel).0;
+        for (index, input) in kernel_inputs.iter().enumerate() {
+            let actual = outputs[index].as_ref().expect("supported line should have GPU output");
+            let expected = solve_line_stock(input);
+            assert_output_close(actual, &expected, &format!("GPU kernel {kernel:?} line {index}"));
+        }
+    }
 }

@@ -202,11 +202,14 @@ The flex subject (`research/flex`) sets up the reusable pattern:
   feature is enabled;
 - a cargo example benchmark under `research/<subject>/bench.rs` that captures
   real lines, prints supported-domain coverage, checks the candidate against
-  stock, and reports per-line/per-item times for stock, sequential candidate,
-  parallel CPU, and GPU kernel time when enabled. Measure GPU kernel time with
-  timestamp queries around the compute pass (`solve_batch_timed`) rather than
-  including upload/readback roundtrip, and keep the roundtrip cost separate for
-  integration notes.
+  stock, and reports per-line/per-item **core** times for stock, sequential
+  candidate, parallel CPU, and GPU kernel time when enabled. Prepare inputs
+  once (`PreparedFlexBatch`), reset stage outputs outside the timed region, and
+  keep per-thread scratch and persistent worker threads alive across iterations
+  so the timing measures algorithm work, not allocations, input conversion, or
+  pool setup. Measure GPU kernel time with timestamp queries around the compute
+  pass (`solve_batch_timed`) and keep upload/readback separate for integration
+  notes.
 
 Two practices from the flex round apply generally:
 
@@ -230,7 +233,10 @@ Two practices from the flex round apply generally:
   sorts for the reference implementation; the flex breakpoint scan became an
   O(n log n) event sweep on CPU and a heap-sort/sweep shader on GPU, and the
   test suite includes 65-200 item lines to exercise the heap paths. Keep a
-  small-line fast path only if it is equivalent and tested.
+  small-line fast path only if it is equivalent and tested, and benchmark
+  several line lengths to find the crossover between per-line and
+  workgroup-per-line GPU kernels before choosing a dispatch rule. Keep trying
+  GPU parallel formulations even when a CPU candidate is ahead on convenience.
 
 ## Current subject: Flexbox flexible lengths (`research/flex`)
 

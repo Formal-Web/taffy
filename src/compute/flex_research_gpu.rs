@@ -63,6 +63,28 @@ fn sift_down(base: u32, len: u32, start: u32) {
     }
 }
 
+fn insertion_sort_events(base: u32, len: u32) {
+    for (var i: u32 = 1u; i < len; i = i + 1u) {
+        let key_position = scratch[base + i * 2u];
+        let key_delta = scratch[base + i * 2u + 1u];
+        var j = i;
+        loop {
+            if (j == 0u) {
+                break;
+            }
+            let previous_position = scratch[base + (j - 1u) * 2u];
+            if (previous_position <= key_position) {
+                break;
+            }
+            scratch[base + j * 2u] = previous_position;
+            scratch[base + j * 2u + 1u] = scratch[base + (j - 1u) * 2u + 1u];
+            j = j - 1u;
+        }
+        scratch[base + j * 2u] = key_position;
+        scratch[base + j * 2u + 1u] = key_delta;
+    }
+}
+
 fn heap_sort_events(base: u32, len: u32) {
     var start = len / 2u;
     loop {
@@ -135,7 +157,11 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         }
     }
 
-    heap_sort_events(event_base, event_len);
+    if (event_len <= 16u) {
+        insertion_sort_events(event_base, event_len);
+    } else {
+        heap_sort_events(event_base, event_len);
+    }
 
     var previous_position = 0.0;
     var current_total = initial_total;
@@ -207,12 +233,296 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
 }
 "#;
 
+/// Maximum items per line handled by the workgroup-per-line parallel shader.
+const PARALLEL_MAX_ITEMS: usize = 128;
+/// Minimum line length for selecting the workgroup-per-line kernel in `Auto`.
+const PARALLEL_MIN_ITEMS: usize = 80;
+
+/// Which GPU solver kernel to dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuFlexKernel {
+    /// Choose workgroup-per-line for batches whose lines are 80..=128 items,
+    /// serial-per-line otherwise.
+    Auto,
+    /// One invocation per line with a serial event sweep.
+    SerialPerLine,
+    /// One workgroup per line with parallel event generation, sort and scan.
+    WorkgroupPerLine,
+}
+
+/// Parallel workgroup-per-line shader: items generate breakpoint events in
+/// parallel, a bitonic sort orders them, block prefix scans produce the total
+/// size at every breakpoint, and an atomic max picks the largest fitting event
+/// before solving for the shared lambda.
+const PARALLEL_SHADER: &str = r#"
+const MAX_EVENTS: u32 = 256u;
+const WORKGROUP_LANES: u32 = 64u;
+const VALUES_PER_LANE: u32 = 4u;
+const INF_POSITION: f32 = 3.4028234663852886e38;
+
+@group(0) @binding(0) var<storage, read> items: array<f32>;
+@group(0) @binding(1) var<storage, read> lines: array<f32>;
+@group(0) @binding(2) var<storage, read_write> output: array<f32>;
+@group(0) @binding(3) var<storage, read> params: array<f32>;
+
+var<workgroup> positions: array<f32, 256>;
+var<workgroup> deltas: array<f32, 256>;
+var<workgroup> prefix_delta: array<f32, 256>;
+var<workgroup> prefix_area: array<f32, 256>;
+var<workgroup> lane_totals: array<f32, 64>;
+var<workgroup> reduce_total: array<f32, 64>;
+var<workgroup> reduce_slope: array<f32, 64>;
+var<workgroup> reduce_grow: array<f32, 64>;
+var<workgroup> event_counter: atomic<u32>;
+var<workgroup> best_index: atomic<u32>;
+
+fn clamp_item(value: f32, lo: f32, hi: f32, has_max: f32) -> f32 {
+    var result = max(value, lo);
+    if (has_max > 0.5) {
+        result = min(result, hi);
+    }
+    return max(result, 0.0);
+}
+
+@compute @workgroup_size(64)
+fn main(
+    @builtin(workgroup_id) workgroup_id: vec3<u32>,
+    @builtin(local_invocation_id) local_id: vec3<u32>,
+) {
+    let lane = local_id.x;
+    let line_index = workgroup_id.x;
+    let line_count = u32(params[0]);
+    if (line_index >= line_count) {
+        return;
+    }
+
+    for (var index: u32 = lane; index < MAX_EVENTS; index = index + WORKGROUP_LANES) {
+        positions[index] = INF_POSITION;
+        deltas[index] = 0.0;
+    }
+    if (lane == 0u) {
+        atomicStore(&event_counter, 0u);
+        atomicStore(&best_index, 0u);
+    }
+    workgroupBarrier();
+
+    let line_base = line_index * 4u;
+    let start = u32(lines[line_base]);
+    let count = u32(lines[line_base + 1u]);
+    let inner = lines[line_base + 2u];
+
+    var partial_total = 0.0;
+    var partial_slope = 0.0;
+    var partial_grow = 0.0;
+    for (var item_index: u32 = lane; item_index < count; item_index = item_index + WORKGROUP_LANES) {
+        let base = (start + item_index) * 8u;
+        let basis = items[base];
+        let grow = items[base + 1u];
+        let lo = items[base + 2u];
+        let hi = items[base + 3u];
+        let has_max = items[base + 4u];
+        partial_grow = partial_grow + grow;
+        partial_total = partial_total + clamp_item(basis, lo, hi, has_max);
+        var below_max_at_zero = true;
+        if (has_max > 0.5 && basis >= hi) {
+            below_max_at_zero = false;
+        }
+        if (basis >= lo && below_max_at_zero) {
+            partial_slope = partial_slope + grow;
+        }
+        if (basis < lo) {
+            let position = (lo - basis) / grow;
+            if (position >= 0.0) {
+                let slot = atomicAdd(&event_counter, 1u);
+                positions[slot] = position;
+                deltas[slot] = grow;
+            }
+        }
+        if (has_max > 0.5 && basis < hi) {
+            let position = (hi - basis) / grow;
+            if (position >= 0.0) {
+                let slot = atomicAdd(&event_counter, 1u);
+                positions[slot] = position;
+                deltas[slot] = -grow;
+            }
+        }
+    }
+
+    reduce_total[lane] = partial_total;
+    reduce_slope[lane] = partial_slope;
+    reduce_grow[lane] = partial_grow;
+    workgroupBarrier();
+    var stride = 32u;
+    loop {
+        if (stride == 0u) {
+            break;
+        }
+        if (lane < stride) {
+            reduce_total[lane] = reduce_total[lane] + reduce_total[lane + stride];
+            reduce_slope[lane] = reduce_slope[lane] + reduce_slope[lane + stride];
+            reduce_grow[lane] = reduce_grow[lane] + reduce_grow[lane + stride];
+        }
+        workgroupBarrier();
+        stride = stride >> 1u;
+    }
+    let initial_total = reduce_total[0];
+    let initial_slope = reduce_slope[0];
+    let total_grow = reduce_grow[0];
+    let event_len = atomicLoad(&event_counter);
+
+    var lambda = 0.0;
+    if (event_len == 0u) {
+        let slope_epsilon = 1e-4 * (1.0 + total_grow);
+        if (initial_slope > slope_epsilon) {
+            lambda = (inner - initial_total) / initial_slope;
+        } else {
+            lambda = 0.0;
+        }
+    } else {
+        var sort_len = 2u;
+        loop {
+            if (sort_len >= event_len) {
+                break;
+            }
+            sort_len = sort_len * 2u;
+        }
+
+        // Bitonic sort of (position, delta) event pairs.
+        var k = 2u;
+        loop {
+            if (k > sort_len) {
+                break;
+            }
+            var j = k >> 1u;
+            loop {
+                if (j == 0u) {
+                    break;
+                }
+                for (var index: u32 = lane; index < sort_len; index = index + WORKGROUP_LANES) {
+                    let other = index ^ j;
+                    if (other > index) {
+                        let ascending = (index & k) == 0u;
+                        let a = positions[index];
+                        let b = positions[other];
+                        let should_swap = (ascending && a > b) || (!ascending && a < b);
+                        if (should_swap) {
+                            positions[index] = b;
+                            positions[other] = a;
+                            let delta_a = deltas[index];
+                            deltas[index] = deltas[other];
+                            deltas[other] = delta_a;
+                        }
+                    }
+                }
+                workgroupBarrier();
+                j = j >> 1u;
+            }
+            k = k << 1u;
+        }
+
+        // Inclusive prefix scan of slope deltas: each lane owns VALUES_PER_LANE
+        // contiguous slots, sums locally in registers, then one lane-total scan
+        // and one offset add.
+        let block_base = lane * VALUES_PER_LANE;
+        var values: array<f32, 4>;
+        var running = 0.0;
+        for (var slot: u32 = 0u; slot < VALUES_PER_LANE; slot = slot + 1u) {
+            running = running + deltas[block_base + slot];
+            values[slot] = running;
+        }
+        lane_totals[lane] = running;
+        workgroupBarrier();
+        var lane_offset = 0.0;
+        for (var previous_lane: u32 = 0u; previous_lane < lane; previous_lane = previous_lane + 1u) {
+            lane_offset = lane_offset + lane_totals[previous_lane];
+        }
+        for (var slot: u32 = 0u; slot < VALUES_PER_LANE; slot = slot + 1u) {
+            prefix_delta[block_base + slot] = values[slot] + lane_offset;
+        }
+        workgroupBarrier();
+
+        // Area under the piecewise-linear total-size curve up to each event.
+        var area_running = 0.0;
+        for (var slot: u32 = 0u; slot < VALUES_PER_LANE; slot = slot + 1u) {
+            let index = block_base + slot;
+            var contribution = 0.0;
+            if (index < event_len) {
+                var previous_position = 0.0;
+                var previous_prefix = 0.0;
+                if (index > 0u) {
+                    previous_position = positions[index - 1u];
+                    previous_prefix = prefix_delta[index - 1u];
+                }
+                let gap = positions[index] - previous_position;
+                let slope_before = initial_slope + previous_prefix;
+                contribution = slope_before * gap;
+            }
+            area_running = area_running + contribution;
+            values[slot] = area_running;
+        }
+        lane_totals[lane] = area_running;
+        workgroupBarrier();
+        lane_offset = 0.0;
+        for (var previous_lane: u32 = 0u; previous_lane < lane; previous_lane = previous_lane + 1u) {
+            lane_offset = lane_offset + lane_totals[previous_lane];
+        }
+        for (var slot: u32 = 0u; slot < VALUES_PER_LANE; slot = slot + 1u) {
+            prefix_area[block_base + slot] = values[slot] + lane_offset;
+        }
+        workgroupBarrier();
+
+        // Pick the largest fitting event index.
+        for (var index: u32 = lane; index < event_len; index = index + WORKGROUP_LANES) {
+            let total_at_event = initial_total + prefix_area[index];
+            if (total_at_event <= inner) {
+                atomicMax(&best_index, index + 1u);
+            }
+        }
+        workgroupBarrier();
+        let encoded_index = atomicLoad(&best_index);
+        let slope_epsilon = 1e-4 * (1.0 + total_grow);
+        if (encoded_index == 0u) {
+            if (initial_slope > slope_epsilon) {
+                lambda = (inner - initial_total) / initial_slope;
+            } else {
+                lambda = 0.0;
+            }
+        } else {
+            let selected_index = encoded_index - 1u;
+            let selected = positions[selected_index];
+            let selected_total = initial_total + prefix_area[selected_index];
+            let selected_slope = initial_slope + prefix_delta[selected_index];
+            if (abs(selected_slope) > slope_epsilon) {
+                lambda = selected + (inner - selected_total) / selected_slope;
+            } else {
+                lambda = selected;
+            }
+        }
+    }
+
+    for (var item_index: u32 = lane; item_index < count; item_index = item_index + WORKGROUP_LANES) {
+        let base = (start + item_index) * 8u;
+        let resolved_size = clamp_item(
+            items[base] + lambda * items[base + 1u],
+            items[base + 2u],
+            items[base + 3u],
+            items[base + 4u],
+        );
+        let output_base = (start + item_index) * 2u;
+        output[output_base] = resolved_size;
+        output[output_base + 1u] = resolved_size;
+    }
+}
+"#;
+
 /// A wgpu device and pipeline that solve batches of supported flex lines.
 pub struct GpuFlexSolver {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
+    parallel_pipeline: wgpu::ComputePipeline,
+    parallel_bind_group_layout: wgpu::BindGroupLayout,
     query_set: Option<wgpu::QuerySet>,
 }
 
@@ -263,6 +573,28 @@ impl GpuFlexSolver {
             cache: None,
         });
 
+        let parallel_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("flex_research_gpu_parallel_shader"),
+            source: wgpu::ShaderSource::Wgsl(PARALLEL_SHADER.into()),
+        });
+        let parallel_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("flex_research_gpu_parallel_bind_group_layout"),
+            entries: &[storage_entry(0, true), storage_entry(1, true), storage_entry(2, false), storage_entry(3, true)],
+        });
+        let parallel_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("flex_research_gpu_parallel_pipeline_layout"),
+            bind_group_layouts: &[Some(&parallel_bind_group_layout)],
+            immediate_size: 0,
+        });
+        let parallel_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("flex_research_gpu_parallel_pipeline"),
+            layout: Some(&parallel_pipeline_layout),
+            module: &parallel_shader,
+            entry_point: Some("main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+
         let query_set = if has_timestamps {
             Some(device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("flex_research_gpu_timestamps"),
@@ -273,12 +605,20 @@ impl GpuFlexSolver {
             None
         };
 
-        Ok(Self { device, queue, pipeline, bind_group_layout, query_set })
+        Ok(Self {
+            device,
+            queue,
+            pipeline,
+            bind_group_layout,
+            parallel_pipeline,
+            parallel_bind_group_layout,
+            query_set,
+        })
     }
 
     /// Solve every supported line in `inputs`; unsupported lines return `None`.
     pub fn solve_batch(&self, inputs: &[FlexLineInput]) -> Vec<Option<Vec<FlexItemOutput>>> {
-        self.solve_batch_impl(inputs, false).0
+        self.solve_batch_impl(inputs, false, GpuFlexKernel::Auto).0
     }
 
     /// Solve every supported line and report the GPU compute-pass time in nanoseconds.
@@ -286,14 +626,24 @@ impl GpuFlexSolver {
     /// The timing excludes host marshalling, buffer creation, upload, and readback.
     /// Returns `None` for the timing when timestamp queries are unavailable.
     pub fn solve_batch_timed(&self, inputs: &[FlexLineInput]) -> (Vec<Option<Vec<FlexItemOutput>>>, Option<f64>) {
-        self.solve_batch_impl(inputs, true)
+        self.solve_batch_impl(inputs, true, GpuFlexKernel::Auto)
     }
 
-    /// Shared implementation for [`Self::solve_batch`] and [`Self::solve_batch_timed`].
+    /// Solve every supported line with a selected kernel and report compute-pass time.
+    pub fn solve_batch_timed_with_kernel(
+        &self,
+        inputs: &[FlexLineInput],
+        kernel: GpuFlexKernel,
+    ) -> (Vec<Option<Vec<FlexItemOutput>>>, Option<f64>) {
+        self.solve_batch_impl(inputs, true, kernel)
+    }
+
+    /// Shared implementation for the solve entry points.
     fn solve_batch_impl(
         &self,
         inputs: &[FlexLineInput],
         measure_timestamps: bool,
+        kernel: GpuFlexKernel,
     ) -> (Vec<Option<Vec<FlexItemOutput>>>, Option<f64>) {
         let mut results: Vec<Option<Vec<FlexItemOutput>>> = vec![None; inputs.len()];
         let mut supported_indices = Vec::new();
@@ -312,10 +662,12 @@ impl GpuFlexSolver {
         let mut line_item_starts: Vec<(usize, usize)> = Vec::with_capacity(supported_indices.len());
         let mut total_items = 0usize;
         let mut max_items = 0usize;
+        let mut min_items = usize::MAX;
         for &index in &supported_indices {
             let line = &inputs[index];
             let start = total_items;
             max_items = max_items.max(line.items.len());
+            min_items = min_items.min(line.items.len());
             for item in &line.items {
                 item_data.push(item.flex_basis);
                 item_data.push(item.flex_grow);
@@ -350,21 +702,42 @@ impl GpuFlexSolver {
             &vec![0u8; output_bytes_len],
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
-        let scratch_buffer =
-            self.create_storage_buffer("scratch", &vec![0u8; scratch_bytes_len], wgpu::BufferUsages::STORAGE);
+        let use_parallel = match kernel {
+            GpuFlexKernel::Auto => max_items <= PARALLEL_MAX_ITEMS && min_items >= PARALLEL_MIN_ITEMS,
+            GpuFlexKernel::SerialPerLine => false,
+            GpuFlexKernel::WorkgroupPerLine => max_items <= PARALLEL_MAX_ITEMS,
+        };
+        let scratch_buffer = if use_parallel {
+            None
+        } else {
+            Some(self.create_storage_buffer("scratch", &vec![0u8; scratch_bytes_len], wgpu::BufferUsages::STORAGE))
+        };
         let params_buffer = self.create_storage_buffer("params", &params_bytes, wgpu::BufferUsages::STORAGE);
 
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("flex_research_gpu_bind_group"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                bind_group_entry(0, &items_buffer),
-                bind_group_entry(1, &lines_buffer),
-                bind_group_entry(2, &output_buffer),
-                bind_group_entry(3, &scratch_buffer),
-                bind_group_entry(4, &params_buffer),
-            ],
-        });
+        let bind_group = if use_parallel {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("flex_research_gpu_parallel_bind_group"),
+                layout: &self.parallel_bind_group_layout,
+                entries: &[
+                    bind_group_entry(0, &items_buffer),
+                    bind_group_entry(1, &lines_buffer),
+                    bind_group_entry(2, &output_buffer),
+                    bind_group_entry(3, &params_buffer),
+                ],
+            })
+        } else {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("flex_research_gpu_bind_group"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    bind_group_entry(0, &items_buffer),
+                    bind_group_entry(1, &lines_buffer),
+                    bind_group_entry(2, &output_buffer),
+                    bind_group_entry(3, scratch_buffer.as_ref().expect("serial scratch buffer")),
+                    bind_group_entry(4, &params_buffer),
+                ],
+            })
+        };
 
         let mut encoder = self
             .device
@@ -383,9 +756,15 @@ impl GpuFlexSolver {
                 label: Some("flex_research_gpu_pass"),
                 timestamp_writes,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups((line_count as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
+            if use_parallel {
+                pass.set_pipeline(&self.parallel_pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.dispatch_workgroups(line_count as u32, 1, 1);
+            } else {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.dispatch_workgroups((line_count as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
+            }
         }
         let staging_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("flex_research_gpu_readback"),
