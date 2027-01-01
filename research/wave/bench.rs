@@ -1,13 +1,15 @@
-//! Mixed two-subject GPU wave benchmark over a shared storage-buffer arena.
+//! Mixed three-stage GPU wave benchmark over a shared storage-buffer arena.
 //!
-//! Captures flex lines and grid axes from the same Taffy layout passes (flex
-//! children sized inside a grid container), then compares:
+//! Captures flex lines, grid maximize-tracks axes and grid flexible-track axes
+//! from the same Taffy layout passes (flex children sized inside grid
+//! containers), then compares:
 //! - stock CPU stage work,
-//! - isolated GPU flex and grid submissions,
-//! - one mixed submission over the shared arena with flex then grid waves.
+//! - isolated GPU flex, maximize and grid submissions,
+//! - one mixed submission over the shared arena with flex, maximize then grid
+//!   waves.
 //!
 //! Run with:
-//!   cargo run --release --features research-flex-gpu,research-grid-fr-gpu \
+//!   cargo run --release --features research-flex-gpu,research-grid-fr-gpu,research-grid-maximise-gpu \
 //!     --example mixed_wave_bench
 
 use std::hint::black_box;
@@ -20,13 +22,22 @@ use taffy::compute::grid_fr_research::{
     PreparedGridBatch, solve_axis_stock, start_capture as start_grid_capture, stop_capture as stop_grid_capture,
 };
 use taffy::compute::grid_fr_research_gpu::GpuGridFrSolver;
+use taffy::compute::grid_maximise_research::{
+    GridMaximiseAxisInput, PreparedGridMaximiseBatch, solve_axis_stock as solve_maximise_stock,
+    start_capture as start_maximise_capture, stop_capture as stop_maximise_capture,
+};
+use taffy::compute::grid_maximise_research_gpu::GpuGridMaximiseSolver;
 use taffy::compute::research_wave_gpu::MixedWaveSolver;
 use taffy::prelude::*;
 
-fn capture_mixed_workload()
--> (Vec<taffy::compute::flex_research::FlexLineInput>, Vec<taffy::compute::grid_fr_research::GridFrAxisInput>) {
+fn capture_mixed_workload() -> (
+    Vec<taffy::compute::flex_research::FlexLineInput>,
+    Vec<taffy::compute::grid_fr_research::GridFrAxisInput>,
+    Vec<GridMaximiseAxisInput>,
+) {
     start_flex_capture();
     start_grid_capture();
+    start_maximise_capture();
     let mut trees = Vec::new();
     for _ in 0..200 {
         let mut tree: TaffyTree<()> = TaffyTree::new();
@@ -73,8 +84,9 @@ fn capture_mixed_workload()
     }
     let flex_inputs = stop_flex_capture();
     let grid_inputs = stop_grid_capture();
+    let maximise_inputs = stop_maximise_capture();
     let _ = trees;
-    (flex_inputs, grid_inputs)
+    (flex_inputs, grid_inputs, maximise_inputs)
 }
 
 fn assert_close(actual: &[f32], expected: &[f32], context: &str) {
@@ -87,45 +99,59 @@ fn assert_close(actual: &[f32], expected: &[f32], context: &str) {
 fn measure_stock(
     flex_inputs: &[taffy::compute::flex_research::FlexLineInput],
     grid_inputs: &[taffy::compute::grid_fr_research::GridFrAxisInput],
+    maximise_inputs: &[GridMaximiseAxisInput],
     iterations: usize,
 ) -> Duration {
     let mut flex_batch = PreparedFlexBatch::new(flex_inputs);
     let mut grid_batch = PreparedGridBatch::new(grid_inputs);
+    let mut maximise_batch = PreparedGridMaximiseBatch::new(maximise_inputs);
     flex_batch.reset();
     flex_batch.solve_stock();
     grid_batch.reset();
     grid_batch.solve_stock();
+    maximise_batch.reset();
+    maximise_batch.solve_stock();
     let mut best = Duration::MAX;
     for _ in 0..iterations {
         flex_batch.reset();
         grid_batch.reset();
+        maximise_batch.reset();
         let start = Instant::now();
         flex_batch.solve_stock();
+        maximise_batch.solve_stock();
         grid_batch.solve_stock();
         let elapsed = start.elapsed();
         black_box(&flex_batch);
         black_box(&grid_batch);
+        black_box(&maximise_batch);
         best = best.min(elapsed);
     }
     best
 }
 
 fn main() {
-    let (flex_inputs, grid_inputs) = capture_mixed_workload();
+    let (flex_inputs, grid_inputs, maximise_inputs) = capture_mixed_workload();
     let flex_supported =
         flex_inputs.iter().filter(|input| taffy::compute::flex_research::onepass_supported(input)).count();
     let grid_supported =
         grid_inputs.iter().filter(|input| taffy::compute::grid_fr_research::research_supported(input)).count();
+    let maximise_supported = maximise_inputs
+        .iter()
+        .filter(|input| taffy::compute::grid_maximise_research::research_supported(input))
+        .count();
     println!(
-        "captured mixed workload: {} flex lines ({} supported), {} grid axes ({} supported)",
+        "captured mixed workload: {} flex lines ({} supported), {} grid axes ({} supported), {} maximize axes ({} supported)",
         flex_inputs.len(),
         flex_supported,
         grid_inputs.len(),
         grid_supported,
+        maximise_inputs.len(),
+        maximise_supported,
     );
 
     let wave_solver = MixedWaveSolver::new().expect("mixed wave GPU device");
-    let (wave_flex, wave_grid, wave_timing) = wave_solver.solve_wave_timed(&flex_inputs, &grid_inputs);
+    let (wave_flex, wave_grid, wave_maximise, wave_timing) =
+        wave_solver.solve_wave_with_maximise_timed(&flex_inputs, &grid_inputs, &maximise_inputs);
     for (index, (input, output)) in flex_inputs.iter().zip(wave_flex.iter()).enumerate() {
         if let Some(actual) = output {
             let expected = solve_line_stock(input);
@@ -140,16 +166,23 @@ fn main() {
             assert_close(actual, &expected, &format!("wave grid {index}"));
         }
     }
+    for (index, (input, output)) in maximise_inputs.iter().zip(wave_maximise.iter()).enumerate() {
+        if let Some(actual) = output {
+            let expected = solve_maximise_stock(input);
+            assert_close(actual, &expected, &format!("wave maximize {index}"));
+        }
+    }
     black_box(wave_timing);
 
     let iterations = 5;
-    let stock_time = measure_stock(&flex_inputs, &grid_inputs, iterations);
+    let stock_time = measure_stock(&flex_inputs, &grid_inputs, &maximise_inputs, iterations);
 
     let mut best_wave_wall = Duration::MAX;
     let mut best_wave_timing = None;
     for _ in 0..iterations {
         let start = Instant::now();
-        let (_, _, timing) = wave_solver.solve_wave_timed(&flex_inputs, &grid_inputs);
+        let (_, _, _, timing) =
+            wave_solver.solve_wave_with_maximise_timed(&flex_inputs, &grid_inputs, &maximise_inputs);
         let elapsed = start.elapsed();
         if elapsed < best_wave_wall {
             best_wave_wall = elapsed;
@@ -159,10 +192,13 @@ fn main() {
 
     let flex_solver = GpuFlexSolver::new().expect("flex GPU device");
     let grid_solver = GpuGridFrSolver::new().expect("grid GPU device");
+    let maximise_solver = GpuGridMaximiseSolver::new().expect("maximize GPU device");
     let mut best_flex_wall = Duration::MAX;
     let mut best_flex_ns = f64::INFINITY;
     let mut best_grid_wall = Duration::MAX;
     let mut best_grid_ns = f64::INFINITY;
+    let mut best_maximise_wall = Duration::MAX;
+    let mut best_maximise_ns = f64::INFINITY;
     for _ in 0..iterations {
         let start = Instant::now();
         let (_, flex_ns) = flex_solver.solve_batch_timed(&flex_inputs);
@@ -178,23 +214,34 @@ fn main() {
         if let Some(ns) = grid_ns {
             best_grid_ns = best_grid_ns.min(ns);
         }
+        let start = Instant::now();
+        let (_, maximise_ns) = maximise_solver.solve_batch_timed(&maximise_inputs);
+        let elapsed = start.elapsed();
+        best_maximise_wall = best_maximise_wall.min(elapsed);
+        if let Some(ns) = maximise_ns {
+            best_maximise_ns = best_maximise_ns.min(ns);
+        }
     }
 
-    let isolated_wall = best_flex_wall + best_grid_wall;
+    let isolated_wall = best_flex_wall + best_grid_wall + best_maximise_wall;
     let wave_wall = best_wave_wall;
-    let isolated_compute = best_flex_ns + best_grid_ns;
+    let isolated_compute = best_flex_ns + best_grid_ns + best_maximise_ns;
     let wave_compute = best_wave_timing
-        .map(|timing| timing.flex_ns.unwrap_or(0.0) + timing.grid_ns.unwrap_or(0.0))
+        .map(|timing| {
+            timing.flex_ns.unwrap_or(0.0) + timing.grid_maximise_ns.unwrap_or(0.0) + timing.grid_ns.unwrap_or(0.0)
+        })
         .unwrap_or(f64::NAN);
     let wave_flex_ns = best_wave_timing.and_then(|timing| timing.flex_ns).unwrap_or(f64::NAN);
+    let wave_maximise_ns = best_wave_timing.and_then(|timing| timing.grid_maximise_ns).unwrap_or(f64::NAN);
     let wave_grid_ns = best_wave_timing.and_then(|timing| timing.grid_ns).unwrap_or(f64::NAN);
 
     println!("prepared core comparison (best of {iterations}, single submission per run):");
     println!("  stock CPU total        {:>9.3} ms", stock_time.as_secs_f64() * 1e3);
     println!(
-        "  isolated GPU wall      {:>9.3} ms (flex {:.3} ms, grid {:.3} ms)",
+        "  isolated GPU wall      {:>9.3} ms (flex {:.3} ms, maximize {:.3} ms, grid {:.3} ms)",
         isolated_wall.as_secs_f64() * 1e3,
         best_flex_wall.as_secs_f64() * 1e3,
+        best_maximise_wall.as_secs_f64() * 1e3,
         best_grid_wall.as_secs_f64() * 1e3,
     );
     println!(
@@ -204,14 +251,16 @@ fn main() {
         isolated_wall.as_secs_f64() / wave_wall.as_secs_f64(),
     );
     println!(
-        "  mixed wave compute     flex {:.1} us, grid {:.1} us, total {:.1} us",
+        "  mixed wave compute     flex {:.1} us, maximize {:.1} us, grid {:.1} us, total {:.1} us",
         wave_flex_ns / 1e3,
+        wave_maximise_ns / 1e3,
         wave_grid_ns / 1e3,
         wave_compute / 1e3,
     );
     println!(
-        "  isolated compute       flex {:.1} us, grid {:.1} us, total {:.1} us ({:.2}x wave/isolated)",
+        "  isolated compute       flex {:.1} us, maximize {:.1} us, grid {:.1} us, total {:.1} us ({:.2}x wave/isolated)",
         best_flex_ns / 1e3,
+        best_maximise_ns / 1e3,
         best_grid_ns / 1e3,
         isolated_compute / 1e3,
         wave_compute / isolated_compute,

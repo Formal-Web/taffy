@@ -13,6 +13,8 @@ use crate::util::{FrontBackVecBuilder, MaybeMath, ResolveOrZero};
 
 #[cfg(feature = "research-grid-fr")]
 pub mod research;
+#[cfg(feature = "research-grid-maximise")]
+pub mod research_maximise;
 
 /// Takes an axis, and a list of grid items sorted firstly by whether they cross a flex track
 /// in the specified axis (items that don't cross a flex track first) and then by the number
@@ -1219,6 +1221,13 @@ fn distribute_item_space_to_growth_limit(
 /// Distributes free space (if any) to tracks with FINITE growth limits, up to their limits.
 #[inline(always)]
 fn maximise_tracks(axis_tracks: &mut [GridTrack], axis_available_grid_space: AvailableSpace) {
+    #[cfg(feature = "research-grid-maximise")]
+    {
+        research_maximise::capture_axis(axis_tracks, axis_available_grid_space);
+        if research_maximise::try_maximise_tracks(axis_tracks, axis_available_grid_space) {
+            return;
+        }
+    }
     let used_space: f32 = axis_tracks.iter().map(|track| track.base_size).sum();
     let free_space = axis_available_grid_space.compute_free_space(used_space);
     if free_space == f32::INFINITY {
@@ -1453,6 +1462,10 @@ fn stretch_auto_tracks(
     }
 }
 
+/// Small constant to avoid infinite loops due to rounding errors when distributing space.
+/// Rather than stopping distributing extra space when it gets to exactly zero, stop below this amount.
+pub(super) const THRESHOLD: f32 = 0.01;
+
 /// Helper function for distributing space to tracks evenly
 /// Used by both distribute_item_space_to_base_size and maximise_tracks steps
 #[inline(always)]
@@ -1464,10 +1477,6 @@ fn distribute_space_up_to_limits(
     track_affected_property: impl Fn(&GridTrack) -> f32,
     track_limit: impl Fn(&GridTrack) -> f32,
 ) -> f32 {
-    /// Define a small constant to avoid infinite loops due to rounding errors. Rather than stopping distributing
-    /// extra space when it gets to exactly zero, we will stop when it falls below this amount
-    const THRESHOLD: f32 = 0.01;
-
     // Each iteration freezes at least one track at its limit, so the loop always completes within
     // `tracks.len() + 1` iterations. Non-finite values (which can arise from non-finite style inputs) can
     // prevent any space from being distributed, so we bound the iteration count to guarantee termination.

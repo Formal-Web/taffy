@@ -202,6 +202,7 @@ pub(crate) fn bind_group_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::Bin
     wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
 }
 
+#[allow(dead_code)]
 pub(crate) fn bind_group_entry_slice(
     binding: u32,
     buffer: &wgpu::Buffer,

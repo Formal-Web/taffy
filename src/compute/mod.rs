@@ -58,10 +58,16 @@ pub use self::grid::grid_fr_research;
 #[cfg(feature = "research-grid-fr-gpu")]
 pub mod grid_fr_research_gpu;
 
-#[cfg(all(feature = "research-flex-gpu", feature = "research-grid-fr-gpu"))]
+#[cfg(feature = "research-grid-maximise")]
+pub use self::grid::grid_maximise_research;
+
+#[cfg(feature = "research-grid-maximise-gpu")]
+pub mod grid_maximise_research_gpu;
+
+#[cfg(all(feature = "research-flex-gpu", feature = "research-grid-fr-gpu", feature = "research-grid-maximise-gpu"))]
 pub mod research_wave_gpu;
 
-#[cfg(any(feature = "research-flex-gpu", feature = "research-grid-fr-gpu"))]
+#[cfg(any(feature = "research-flex-gpu", feature = "research-grid-fr-gpu", feature = "research-grid-maximise-gpu"))]
 pub(crate) mod research_gpu;
 
 #[cfg(feature = "grid")]

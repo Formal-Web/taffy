@@ -369,6 +369,10 @@ Existing subjects and infrastructure:
 - **Flex flexible lengths** (`research/flex`): CSS Flexbox 1 §9.7, features
   `research-flex-onepass` and `research-flex-gpu`. Covers the flexible-length
   stage only; other flexbox stages remain uncovered.
+- **Grid maximize tracks** (`research/grid-maximise`): CSS Grid 1 §11.6
+  definite-space `Maximize Tracks`, features `research-grid-maximise` and
+  `research-grid-maximise-gpu`. Covers only the definite-space track
+  maximisation stage and its equal distribution up to finite growth limits.
 - **Grid flexible-track expansion** (`research/grid-fr`): CSS Grid 1 §11.7
   definite-space `Expand Flexible Tracks` / `Find the Size of an fr`, features
   `research-grid-fr` and `research-grid-fr-gpu`. Covers only the definite fr
@@ -376,18 +380,18 @@ Existing subjects and infrastructure:
 - **Shared GPU lab** (`src/compute/research_gpu.rs`): device, buffers,
   timestamp timing, arena slice helpers, and reusable flex/grid pipeline
   creation helpers.
-- **Mixed wave smoke test** (`research/wave`): combines the two covered stages
-  in one submission with shared arenas; checks stage outputs against stock and
-  reports loose performance shape, not end-to-end layout yet.
+- **Mixed wave smoke test** (`research/wave`): combines the three covered
+  stages in one ordered submission with shared arenas; checks stage outputs
+  against stock and reports loose performance shape, not end-to-end layout yet.
 
-**Next task:** start a new subject for CSS Grid 1 §11.6 *Maximize Tracks*
-(`maximise_tracks` and its `distribute_space_up_to_limits` use for finite
-growth limits in `src/compute/grid/track_sizing.rs`), supported for definite
-available grid space with finite track sizes and stock fallback outside that
-domain. Add base/refinement TLA+ models, CPU/GPU candidate matrix
-(sequential, across-axis parallel, within-axis parallel, GPU serial/workgroup),
-differential tests, benchmarks, and `research/grid-maximise/README.md`. After
-that, cover §11.8 *Stretch auto Tracks*.
+**Next task:** start a new subject for CSS Grid 1 §11.8 *Stretch auto Tracks*
+(`stretch_auto_tracks` in `src/compute/grid/track_sizing.rs`), supported for
+definite available grid space (and definite min size where applicable) with
+finite track sizes, and stock fallback outside that domain. Add base/refinement
+TLA+ models, CPU/GPU candidate matrix (sequential, across-axis parallel,
+within-axis parallel, GPU serial/workgroup), differential tests, benchmarks,
+and `research/grid-stretch/README.md`, then extend the mixed wave test to
+combine the new stage.
 
 Backlog after that, in suggested order (pick by independent-unit count and
 work per unit, and record measured dead ends):
@@ -401,7 +405,6 @@ work per unit, and record measured dead ends):
 | Flex final positioning | `final_layout_pass` | Per line/item after all item sizes known |
 | Grid explicit/implicit sizing and placement | `compute_explicit_grid_size_in_axis`, `place_grid_items` | Mostly sequential occupancy per grid; batch across containers |
 | Grid intrinsic track sizing | `resolve_intrinsic_track_sizes`, `distribute_item_space_to_base_size`, `distribute_item_space_to_growth_limit` | Per item contributions then per-track distribution; child measurement seam |
-| Grid stretch auto tracks | `stretch_auto_tracks` | Per-axis track distribution, pure after track sizes |
 | Grid track alignment | `align_tracks` | Per-axis prefix/offset geometry |
 | Grid item alignment/positioning | `align_and_position_item` | Per item after track geometry; recursive child layout seam |
 | Block flow / margin collapse / floats | `compute_inner`, `generate_item_list`, `FloatContext` | Sequential per block formatting context; batch across containers |
@@ -441,6 +444,26 @@ checking stays enabled; every model stutters once `AllDone` is reached. To run
 one configuration, pass its name, for example `research/flex/verify.sh
 MC_OnePass`.
 
+### CSS Grid maximize tracks (`research/grid-maximise`)
+
+`GridMaximise.tla` is the reference for CSS Grid 1 §11.6 *Maximize Tracks* with
+a definite available space. `GridMaximiseSweep.tla` models the sorted capacity
+sweep used by the CPU candidates, and `GridMaximiseWorkgroup.tla` models the
+workgroup-per-axis GPU kernel's parallel base-sum reduction, capacity
+selection, shared step publication, per-lane updates and removal reduction with
+a switch for each barrier.
+
+`research/grid-maximise/README.md` describes the candidate implementations,
+supported domain, correctness checks, and benchmark harness.
+
+Run all checks with `research/grid-maximise/verify.sh`. The runner expects
+`MC_GridMaximise`, `MC_GridMaximiseSweep`, and `MC_GridMaximiseWorkgroup` to
+pass, and the four barrier-off controls (`MC_GridMaximiseNoInitBarrier`,
+`MC_GridMaximiseNoSelectBarrier`, `MC_GridMaximiseNoStepBarrier`,
+`MC_GridMaximiseNoRemovedBarrier`) to produce a `SameAsReference`
+counterexample. To run one configuration, pass its name, for example
+`research/grid-maximise/verify.sh MC_GridMaximiseSweep`.
+
 ### CSS Grid flexible tracks (`research/grid-fr`)
 
 `GridFr.tla` is the reference for CSS Grid 1 §11.7 *Expand Flexible Tracks* with
@@ -459,11 +482,12 @@ controls (`MC_GridFrNoInitBarrier`, `MC_GridFrNoReduceBarrier`,
 `SameAsReference` counterexample. To run one configuration, pass its name, for
 example `research/grid-fr/verify.sh MC_GridFrSweep`.
 
-### Mixed two-subject wave (`research/wave`)
+### Mixed multi-subject wave (`research/wave`)
 
 `src/compute/research_wave_gpu.rs` and `research/wave/bench.rs` run captured flex
-lines and grid axes through one shared storage-buffer arena in a single command
-submission, with the flex dependency wave before the grid wave and one staging
+lines, grid maximize-tracks axes and grid flexible-track axes through one
+shared storage-buffer arena in a single command submission, with the flex wave
+before the grid maximize wave and the grid flexible-track wave, and one staging
 readback. `tests/research_wave.rs` checks each wave's stage outputs against
 stock. See `research/wave/README.md` for measured transfer/wall overlap and
 limits.
