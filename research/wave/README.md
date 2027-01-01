@@ -1,8 +1,11 @@
-# Mixed two-subject wave experiment
+# Mixed two-subject wave integration test
 
-Subject: running the flex flexible-length and grid flexible-track GPU kernels as
-two ordered dependency waves in one command submission over a shared storage
-buffer arena.
+Role: a loose performance and integration smoke test confirming that the flex
+flexible-length and grid flexible-track GPU kernels can be combined as two
+ordered dependency waves in one command submission over a shared storage buffer
+arena. This is not a standalone research subject and its transfer/dispatch
+overhead is not a target; real engine integration will use a different
+architecture.
 
 The workload is captured from the same Taffy layout passes: a grid container
 whose flex children resolve flexible lengths before the grid's own flexible
@@ -34,7 +37,8 @@ The wave amortizes buffer creation, submission and readback across both
 subjects, while the isolated compute-pass times match. The captured batch is
 still too small for transfer overhead to beat the CPU stock stage.
 
-Open work: run the actual wave scheduler over a captured dependency graph with
-full layout-tree outputs checked against stock, support cold and
-incremental/damaged cases, and eliminate duplicated packing/readback regions as
-the shared arena integration matures.
+The wave test stays loose while new subjects are added: combine each new stage
+with existing ones, check stage outputs against stock, and confirm the combined
+submission is not pathologically slow. End-to-end pipeline work (real layout
+tree outputs checked against stock, cold/incremental cases) comes after enough
+stages are covered.

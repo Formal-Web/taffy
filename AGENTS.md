@@ -1,7 +1,8 @@
 # Agent instructions for this Taffy fork
 
 Layout algorithm research in this fork follows `research/README.md`. Read it
-before starting a research task.
+before starting a research task; it owns the full-coverage goal, the stage
+inventory, and the next task.
 
 ## Rules
 

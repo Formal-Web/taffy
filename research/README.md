@@ -5,9 +5,16 @@ Taffy fork. Research work stays in the fork: it does not depend on, or modify,
 a consumer engine.
 
 A **task** is one CSS layout algorithm, or one named stage inside an algorithm.
-For example, the current subject is resolving flexible lengths for flex items in
-Flexbox (`src/compute/flexbox.rs`, CSS Flexbox 1 §9.7). The task ends with a
-written report to the user, not just a code change.
+The task ends with a written report to the user, not just a code change.
+
+**Coverage goal:** cover all of Taffy with both CPU and GPU parallel variants
+for stages that have parallelizable work, and combine those variants into full
+layout pipelines that compute layout end-to-end. The mixed wave experiment is an
+integration smoke test with a loose performance requirement, confirming that
+algorithms can be combined in one pipeline without pathological cost; its lab
+transfer/dispatch overhead is not a target because real engine integration will
+have a different architecture. New subject work goes into finding and covering
+the next layout stage rather than optimizing the lab wave wrapper.
 
 ## Working rules
 
@@ -218,7 +225,9 @@ subjects is the GPU lab and the selection rules:
 ### Toward a coherent whole
 
 Isolated kernel wins are the first measurement; the integration shape is a
-layout wave scheduler:
+layout wave scheduler. The wave lab is a loose integration test for combining
+algorithms and for checking that a full pipeline is plausible; the production
+engine adapter and buffer architecture will differ:
 
 - Represent layout nodes, edges, constraints, resolved geometry and per-stage
   scratch in a shared arena of GPU-resident buffers. Each algorithm kernel
@@ -243,8 +252,11 @@ layout wave scheduler:
 ### Integration performance test
 
 Per-subject kernel benchmarks answer how fast one stage runs on prepared
-inputs. The integration performance test answers whether the combined pipeline
-keeps that speed on realistic layout work:
+inputs. The wave/integration test confirms that stages from different subjects
+can be combined into one pipeline and reports whether performance is in a
+reasonable range; it has no strict per-run performance gate in the research lab.
+The later end-to-end pipeline test must compute real layout output from Taffy
+trees:
 
 - Run the actual wave scheduler over the shared arena with kernels from at
   least two algorithms/stages, driven by a captured layout pass or a captured
@@ -269,15 +281,17 @@ keeps that speed on realistic layout work:
 
 ### Suggested sequence
 
-1. Finish the current subject's remaining GPU kernel work before starting the
-   next subject.
-2. Survey the next candidate algorithm for independent-unit count, work per
-   unit and dependency shape; pick one with a strong GPU batching fit.
-3. When the second GPU kernel lands, extract the shared GPU lab module and
-   reusable WGSL primitives, leaving subject-specific kernels and thresholds in
-   their own modules.
-4. Add the mixed two-subject wave experiment over the shared arena, then use
-   its measurements to decide the engine integration boundary with the user.
+1. Start the next uncovered stage from the coverage inventory below, following
+   the full subject workflow (base/refinement TLA+, CPU and GPU candidate
+   matrix, differential tests, benchmarks, subject README).
+2. Keep unresolved micro-optimizations as open work in that subject README
+   rather than blocking progress across the rest of Taffy.
+3. Reuse the shared GPU lab and pipeline helpers; leave subject-specific kernels
+   and dispatch thresholds in their subject modules.
+4. Extend the wave integration test whenever a new subject can combine with an
+   existing one, and keep its performance check loose. Once enough stages are
+   covered, build the end-to-end layout pipeline that runs real Taffy layout
+   trees through the combined CPU/GPU variants.
 
 ## Layout and tooling
 
@@ -347,6 +361,58 @@ Two practices from the flex round apply generally:
   several line lengths to find the crossover between per-line and
   workgroup-per-line GPU kernels before choosing a dispatch rule. Keep trying
   GPU parallel formulations even when a CPU candidate is ahead on convenience.
+
+## Coverage state and next task
+
+Existing subjects and infrastructure:
+
+- **Flex flexible lengths** (`research/flex`): CSS Flexbox 1 §9.7, features
+  `research-flex-onepass` and `research-flex-gpu`. Covers the flexible-length
+  stage only; other flexbox stages remain uncovered.
+- **Grid flexible-track expansion** (`research/grid-fr`): CSS Grid 1 §11.7
+  definite-space `Expand Flexible Tracks` / `Find the Size of an fr`, features
+  `research-grid-fr` and `research-grid-fr-gpu`. Covers only the definite fr
+  expansion stage; remaining grid track-sizing and layout stages are uncovered.
+- **Shared GPU lab** (`src/compute/research_gpu.rs`): device, buffers,
+  timestamp timing, arena slice helpers, and reusable flex/grid pipeline
+  creation helpers.
+- **Mixed wave smoke test** (`research/wave`): combines the two covered stages
+  in one submission with shared arenas; checks stage outputs against stock and
+  reports loose performance shape, not end-to-end layout yet.
+
+**Next task:** start a new subject for CSS Grid 1 §11.6 *Maximize Tracks*
+(`maximise_tracks` and its `distribute_space_up_to_limits` use for finite
+growth limits in `src/compute/grid/track_sizing.rs`), supported for definite
+available grid space with finite track sizes and stock fallback outside that
+domain. Add base/refinement TLA+ models, CPU/GPU candidate matrix
+(sequential, across-axis parallel, within-axis parallel, GPU serial/workgroup),
+differential tests, benchmarks, and `research/grid-maximise/README.md`. After
+that, cover §11.8 *Stretch auto Tracks*.
+
+Backlog after that, in suggested order (pick by independent-unit count and
+work per unit, and record measured dead ends):
+
+| Algorithm / stage | Taffy seam | Parallel unit and dependency shape |
+|---|---|---|
+| Flex base sizes | `determine_flex_base_size` | Per item; depends on child measurement/style seam, geometry after inputs prepared |
+| Flex line collection / balancing | `collect_flex_lines`, `collect_balanced_flex_lines` | Sequential wrap/balance per container; batch across containers |
+| Flex cross sizing / baselines | `determine_hypothetical_cross_size`, `calculate_children_base_lines`, `calculate_cross_size` | Per line/item after main sizes |
+| Flex cross-axis free space / alignment | `distribute_remaining_free_space`, `align_flex_items_along_cross_axis` | Per line/item geometry after cross sizes |
+| Flex final positioning | `final_layout_pass` | Per line/item after all item sizes known |
+| Grid explicit/implicit sizing and placement | `compute_explicit_grid_size_in_axis`, `place_grid_items` | Mostly sequential occupancy per grid; batch across containers |
+| Grid intrinsic track sizing | `resolve_intrinsic_track_sizes`, `distribute_item_space_to_base_size`, `distribute_item_space_to_growth_limit` | Per item contributions then per-track distribution; child measurement seam |
+| Grid stretch auto tracks | `stretch_auto_tracks` | Per-axis track distribution, pure after track sizes |
+| Grid track alignment | `align_tracks` | Per-axis prefix/offset geometry |
+| Grid item alignment/positioning | `align_and_position_item` | Per item after track geometry; recursive child layout seam |
+| Block flow / margin collapse / floats | `compute_inner`, `generate_item_list`, `FloatContext` | Sequential per block formatting context; batch across containers |
+| Leaf box model | `compute_leaf_layout` | Per node geometry after style/intrinsics |
+| Out-of-flow placement | `compute_oof_layout` | Per OOF candidate after containing block geometry |
+| Rounding | `round_layout` | Per node, tree-depth dependency waves |
+| Scrollable overflow | `compute_scrollable_overflow_contribution` | Per child subtree after layout |
+
+The wave lab is not a research subject; do not optimize its transfer wrapper.
+Its job is to confirm combining each new stage with existing stages works and
+that the result is not pathologically slow.
 
 ## Current subjects
 
