@@ -21,6 +21,11 @@ use crate::compute::common::scrollable_overflow::{
 use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
 use crate::{AbsoluteAxis, BoxSizing, Direction, LayoutGridContainer};
 
+#[cfg(feature = "research-grid-align")]
+pub mod research;
+#[cfg(feature = "research-grid-align")]
+pub(super) use research::try_align_tracks_with_capture;
+
 /// Align the grid tracks within the grid according to the align-content (rows) or
 /// justify-content (columns) property. This only does anything if the size of the
 /// grid is not equal to the size of the grid container in the axis being aligned.

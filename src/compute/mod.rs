@@ -46,6 +46,78 @@ pub use self::block::{BlockContext, BlockFormattingContext, compute_block_align_
 #[cfg(feature = "flexbox")]
 pub use self::flexbox::compute_flexbox_layout;
 
+#[cfg(feature = "research-flex-onepass")]
+pub use self::flexbox::research as flex_research;
+
+#[cfg(feature = "research-flex-gpu")]
+pub mod flex_research_gpu;
+
+#[cfg(feature = "research-flex-base")]
+pub use self::flexbox::research_base as flex_base_research;
+
+#[cfg(feature = "research-flex-base-gpu")]
+pub mod flex_base_research_gpu;
+
+#[cfg(feature = "research-flex-lines")]
+pub use self::flexbox::research_lines as flex_lines_research;
+
+#[cfg(feature = "research-flex-lines-gpu")]
+pub mod flex_lines_research_gpu;
+
+#[cfg(feature = "research-flex-cross")]
+pub use self::flexbox::research_cross as flex_cross_research;
+
+#[cfg(feature = "research-flex-cross-gpu")]
+pub mod flex_cross_research_gpu;
+
+#[cfg(feature = "research-grid-align")]
+pub use self::grid::grid_align_research;
+
+#[cfg(feature = "research-grid-align-gpu")]
+pub mod grid_align_research_gpu;
+
+#[cfg(feature = "research-grid-fr")]
+pub use self::grid::grid_fr_research;
+
+#[cfg(feature = "research-grid-fr-gpu")]
+pub mod grid_fr_research_gpu;
+
+#[cfg(feature = "research-grid-maximise")]
+pub use self::grid::grid_maximise_research;
+
+#[cfg(feature = "research-grid-maximise-gpu")]
+pub mod grid_maximise_research_gpu;
+
+#[cfg(feature = "research-grid-stretch")]
+pub use self::grid::grid_stretch_research;
+
+#[cfg(feature = "research-grid-stretch-gpu")]
+pub mod grid_stretch_research_gpu;
+
+#[cfg(all(
+    feature = "research-flex-gpu",
+    feature = "research-flex-base-gpu",
+    feature = "research-flex-lines-gpu",
+    feature = "research-flex-cross-gpu",
+    feature = "research-grid-fr-gpu",
+    feature = "research-grid-maximise-gpu",
+    feature = "research-grid-stretch-gpu",
+    feature = "research-grid-align-gpu"
+))]
+pub mod research_wave_gpu;
+
+#[cfg(any(
+    feature = "research-flex-gpu",
+    feature = "research-flex-base-gpu",
+    feature = "research-flex-lines-gpu",
+    feature = "research-flex-cross-gpu",
+    feature = "research-grid-fr-gpu",
+    feature = "research-grid-maximise-gpu",
+    feature = "research-grid-stretch-gpu",
+    feature = "research-grid-align-gpu"
+))]
+pub(crate) mod research_gpu;
+
 #[cfg(feature = "grid")]
 pub use self::grid::compute_grid_layout;
 

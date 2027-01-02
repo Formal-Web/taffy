@@ -1,0 +1,391 @@
+diff --git a/src/compute/flexbox.rs b/src/compute/flexbox.rs
+index 805f55bc..c82750f9 100644
+--- a/src/compute/flexbox.rs
++++ b/src/compute/flexbox.rs
+@@ -387,6 +387,11 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
+ 
+     // 3. Determine the flex base size and hypothetical main size of each item.
+     debug_log!("determine_flex_base_size");
++    #[cfg(feature = "research-flex-base")]
++    if !research_base::try_determine_flex_base_size(tree, &constants, available_space, &mut flex_items) {
++        determine_flex_base_size(tree, &constants, available_space, &mut flex_items);
++    }
++    #[cfg(not(feature = "research-flex-base"))]
+     determine_flex_base_size(tree, &constants, available_space, &mut flex_items);
+ 
+     #[cfg(feature = "debug")]
+@@ -409,10 +414,27 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
+     let mut flex_lines = if constants.is_balance {
+         collect_balanced_flex_lines(&constants, available_space, &mut flex_items)
+     } else {
++        #[cfg(feature = "research-flex-lines")]
++        {
++            if let Some(lines) = research_lines::try_collect_flex_lines(&constants, available_space, &mut flex_items) {
++                lines
++            } else {
++                collect_flex_lines(&constants, available_space, &mut flex_items)
++            }
++        }
++        #[cfg(not(feature = "research-flex-lines"))]
+         collect_flex_lines(&constants, available_space, &mut flex_items)
+     };
+     #[cfg(not(feature = "flexbox_balance"))]
++    #[cfg(not(feature = "research-flex-lines"))]
+     let mut flex_lines = collect_flex_lines(&constants, available_space, &mut flex_items);
++    #[cfg(all(not(feature = "flexbox_balance"), feature = "research-flex-lines"))]
++    let mut flex_lines =
++        if let Some(lines) = research_lines::try_collect_flex_lines(&constants, available_space, &mut flex_items) {
++            lines
++        } else {
++            collect_flex_lines(&constants, available_space, &mut flex_items)
++        };
+ 
+     // If container size is undefined, determine the container's main size
+     // and then re-resolve gaps based on newly determined size
+@@ -446,6 +468,13 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
+     // 6. Resolve the flexible lengths of all the flex items to find their used main size.
+     debug_log!("resolve_flexible_lengths");
+     for line in &mut flex_lines {
++        #[cfg(feature = "research-flex-onepass")]
++        {
++            research::capture_line(line, &constants);
++            if research::try_resolve_flexible_lengths_onepass(line, &constants) {
++                continue;
++            }
++        }
+         resolve_flexible_lengths(line, &constants);
+     }
+ 
+@@ -454,17 +483,39 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
+     // 7. Determine the hypothetical cross size of each item.
+     debug_log!("determine_hypothetical_cross_size");
+     for line in &mut flex_lines {
++        #[cfg(feature = "research-flex-cross")]
++        if !research_cross::stock_reference_active()
++            && research_cross::try_solve_hypothetical_line(tree, line, &constants, known_dimensions, available_space)
++        {
++            continue;
++        }
+         determine_hypothetical_cross_size(tree, line, &constants, known_dimensions, available_space);
+     }
+ 
+     // Calculate child baselines. This function is internally smart and only computes child baselines
+     // if they are necessary.
+     debug_log!("calculate_children_base_lines");
++    #[cfg(feature = "research-flex-cross")]
++    if research_cross::stock_reference_active()
++        || !research_cross::try_solve_baselines(tree, known_dimensions, available_space, &mut flex_lines, &constants)
++    {
++        calculate_children_base_lines(tree, known_dimensions, available_space, &mut flex_lines, &constants);
++    }
++    #[cfg(not(feature = "research-flex-cross"))]
+     calculate_children_base_lines(tree, known_dimensions, available_space, &mut flex_lines, &constants);
+ 
+     // 8. Calculate the cross size of each flex line.
+     debug_log!("calculate_cross_size");
++    #[cfg(feature = "research-flex-cross")]
++    if research_cross::stock_reference_active()
++        || !research_cross::try_solve_line_cross_sizes(&mut flex_lines, known_dimensions, &constants)
++    {
++        calculate_cross_size(&mut flex_lines, known_dimensions, &constants);
++    }
++    #[cfg(not(feature = "research-flex-cross"))]
+     calculate_cross_size(&mut flex_lines, known_dimensions, &constants);
++    #[cfg(feature = "research-flex-cross")]
++    research_cross::capture_after_cross_stages(&constants, known_dimensions, available_space, &flex_lines);
+ 
+     // 9. Handle 'align-content: stretch'.
+     debug_log!("handle_align_content_stretch");
+@@ -3582,6 +3633,15 @@ mod balance {
+     }
+ }
+ 
++#[cfg(feature = "research-flex-onepass")]
++pub mod research;
++#[cfg(feature = "research-flex-base")]
++pub mod research_base;
++#[cfg(feature = "research-flex-cross")]
++pub mod research_cross;
++#[cfg(feature = "research-flex-lines")]
++pub mod research_lines;
++
+ #[cfg(feature = "content_size")]
+ impl AlgoConstants {
+     /// Map main/cross reversal to physical axes, including RTL inline progression.
+diff --git a/src/compute/grid/alignment.rs b/src/compute/grid/alignment.rs
+index 6a04d400..11f09d33 100644
+--- a/src/compute/grid/alignment.rs
++++ b/src/compute/grid/alignment.rs
+@@ -21,6 +21,11 @@ use crate::compute::common::scrollable_overflow::{
+ use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
+ use crate::{AbsoluteAxis, BoxSizing, Direction, LayoutGridContainer};
+ 
++#[cfg(feature = "research-grid-align")]
++pub mod research;
++#[cfg(feature = "research-grid-align")]
++pub(super) use research::try_align_tracks_with_capture;
++
+ /// Align the grid tracks within the grid according to the align-content (rows) or
+ /// justify-content (columns) property. This only does anything if the size of the
+ /// grid is not equal to the size of the grid container in the axis being aligned.
+diff --git a/src/compute/grid/lanes.rs b/src/compute/grid/lanes.rs
+index 70150369..d4ad2d0e 100644
+--- a/src/compute/grid/lanes.rs
++++ b/src/compute/grid/lanes.rs
+@@ -5,6 +5,7 @@
+ //! Shares the explicit-grid, track-sizing and item-positioning machinery of [`super::compute_grid_layout`].
+ //!
+ //! Current limitation: only first baselines are supported.
++#[cfg_attr(feature = "research-grid-align", allow(unused_imports))]
+ use super::alignment::{align_and_position_item, align_tracks};
+ use super::explicit_grid::{AutoRepeatStrategy, compute_explicit_grid_size_in_axis, initialize_grid_tracks};
+ use super::placement::ItemPlacement;
+@@ -1509,6 +1510,19 @@ pub fn compute_grid_lanes_layout<Tree: LayoutGridContainer>(
+     // aligned before the items are measured against their grid areas.
+     let inline_size_without_scrollbar = f32_max(grid_axis_border_box - padding_border_size.width, 0.0);
+     let inline_scrollbar_gutter_for_alignment = f32_min(scrollbar_gutter.x, inline_size_without_scrollbar);
++    #[cfg(feature = "research-grid-align")]
++    let align_tracks = |content_box_size, padding, border, tracks: &mut [GridTrack], alignment, axis_is_reversed| {
++        if !super::alignment::try_align_tracks_with_capture(
++            content_box_size,
++            padding,
++            border,
++            tracks,
++            alignment,
++            axis_is_reversed,
++        ) {
++            super::alignment::align_tracks(content_box_size, padding, border, tracks, alignment, axis_is_reversed);
++        }
++    };
+     match grid_axis {
+         AbstractAxis::Inline => align_tracks(
+             grid_axis_content_box,
+diff --git a/src/compute/grid/mod.rs b/src/compute/grid/mod.rs
+index 21d256e7..882d7bf6 100644
+--- a/src/compute/grid/mod.rs
++++ b/src/compute/grid/mod.rs
+@@ -38,6 +38,14 @@ pub use lanes::{DetailedGridLanesInfo, DetailedGridLanesItemInfo, compute_grid_l
+ pub use types::{GridLineNames, GridLineNamesIter};
+ 
+ mod alignment;
++#[cfg(feature = "research-grid-align")]
++pub use alignment::research as grid_align_research;
++#[cfg(feature = "research-grid-fr")]
++pub use track_sizing::research as grid_fr_research;
++#[cfg(feature = "research-grid-maximise")]
++pub use track_sizing::research_maximise as grid_maximise_research;
++#[cfg(feature = "research-grid-stretch")]
++pub use track_sizing::research_stretch as grid_stretch_research;
+ mod explicit_grid;
+ mod implicit_grid;
+ #[cfg(feature = "grid_lanes")]
+@@ -678,6 +686,31 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
+     // Align columns
+     let inline_size_without_scrollbar = f32_max(container_border_box.width - padding_border_size.width, 0.0);
+     let inline_scrollbar_gutter_for_alignment = f32_min(scrollbar_gutter.x, inline_size_without_scrollbar);
++    #[cfg(feature = "research-grid-align")]
++    if !alignment::try_align_tracks_with_capture(
++        container_content_box.get(AbstractAxis::Inline),
++        Line {
++            start: padding.left + if direction.is_rtl() { inline_scrollbar_gutter_for_alignment } else { 0.0 },
++            end: padding.right + if direction.is_rtl() { 0.0 } else { inline_scrollbar_gutter_for_alignment },
++        },
++        Line { start: border.left, end: border.right },
++        &mut columns,
++        justify_content,
++        direction.is_rtl(),
++    ) {
++        align_tracks(
++            container_content_box.get(AbstractAxis::Inline),
++            Line {
++                start: padding.left + if direction.is_rtl() { inline_scrollbar_gutter_for_alignment } else { 0.0 },
++                end: padding.right + if direction.is_rtl() { 0.0 } else { inline_scrollbar_gutter_for_alignment },
++            },
++            Line { start: border.left, end: border.right },
++            &mut columns,
++            justify_content,
++            direction.is_rtl(),
++        );
++    }
++    #[cfg(not(feature = "research-grid-align"))]
+     align_tracks(
+         container_content_box.get(AbstractAxis::Inline),
+         Line {
+@@ -690,6 +723,25 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
+         direction.is_rtl(),
+     );
+     // Align rows
++    #[cfg(feature = "research-grid-align")]
++    if !alignment::try_align_tracks_with_capture(
++        container_content_box.get(AbstractAxis::Block),
++        Line { start: padding.top, end: padding.bottom },
++        Line { start: border.top, end: border.bottom },
++        &mut rows,
++        align_content,
++        false,
++    ) {
++        align_tracks(
++            container_content_box.get(AbstractAxis::Block),
++            Line { start: padding.top, end: padding.bottom },
++            Line { start: border.top, end: border.bottom },
++            &mut rows,
++            align_content,
++            false,
++        );
++    }
++    #[cfg(not(feature = "research-grid-align"))]
+     align_tracks(
+         container_content_box.get(AbstractAxis::Block),
+         Line { start: padding.top, end: padding.bottom },
+diff --git a/src/compute/grid/track_sizing.rs b/src/compute/grid/track_sizing.rs
+index e3cd8b66..a629740e 100644
+--- a/src/compute/grid/track_sizing.rs
++++ b/src/compute/grid/track_sizing.rs
+@@ -11,6 +11,13 @@ use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, SizingMode};
+ use crate::util::sys::{Vec, f32_max, f32_min};
+ use crate::util::{FrontBackVecBuilder, MaybeMath, ResolveOrZero};
+ 
++#[cfg(feature = "research-grid-fr")]
++pub mod research;
++#[cfg(feature = "research-grid-maximise")]
++pub mod research_maximise;
++#[cfg(feature = "research-grid-stretch")]
++pub mod research_stretch;
++
+ /// Takes an axis, and a list of grid items sorted firstly by whether they cross a flex track
+ /// in the specified axis (items that don't cross a flex track first) and then by the number
+ /// of tracks they cross in specified axis (ascending order).
+@@ -333,6 +340,11 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
+ 
+     // 11.6. Maximise Tracks
+     // Distributes free space (if any) to tracks with FINITE growth limits, up to their limits.
++    #[cfg(feature = "research-grid-maximise")]
++    if !research_maximise::try_maximise_tracks_with_capture(axis_tracks, available_grid_space.get(axis)) {
++        maximise_tracks(axis_tracks, available_grid_space.get(axis));
++    }
++    #[cfg(not(feature = "research-grid-maximise"))]
+     maximise_tracks(axis_tracks, available_grid_space.get(axis));
+ 
+     // For the purpose of the final two expansion steps ("Expand Flexible Tracks" and "Stretch auto Tracks"), we only want to expand
+@@ -351,6 +363,22 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
+ 
+     // 11.7. Expand Flexible Tracks
+     // This step sizes flexible tracks using the largest value it can assign to an fr without exceeding the available space.
++    #[cfg(feature = "research-grid-fr")]
++    if !research::try_expand_flexible_tracks_with_capture(axis_tracks, axis_available_space_for_expansion) {
++        expand_flexible_tracks(
++            tree,
++            axis,
++            axis_tracks,
++            other_axis_tracks,
++            items,
++            axis_min_size,
++            axis_max_size,
++            axis_available_space_for_expansion,
++            inner_node_size,
++            get_track_size_estimate,
++        );
++    }
++    #[cfg(not(feature = "research-grid-fr"))]
+     expand_flexible_tracks(
+         tree,
+         axis,
+@@ -367,6 +395,15 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
+     // 11.8. Stretch auto Tracks
+     // This step expands tracks that have an auto max track sizing function by dividing any remaining positive, definite free space equally amongst them.
+     if axis_alignment == AlignContent::STRETCH {
++        #[cfg(feature = "research-grid-stretch")]
++        if !research_stretch::try_stretch_auto_tracks_with_capture(
++            axis_tracks,
++            axis_min_size,
++            axis_available_space_for_expansion,
++        ) {
++            stretch_auto_tracks(axis_tracks, axis_min_size, axis_available_space_for_expansion);
++        }
++        #[cfg(not(feature = "research-grid-stretch"))]
+         stretch_auto_tracks(axis_tracks, axis_min_size, axis_available_space_for_expansion);
+     }
+ }
+diff --git a/src/compute/mod.rs b/src/compute/mod.rs
+index 7c15abff..622dc84b 100644
+--- a/src/compute/mod.rs
++++ b/src/compute/mod.rs
+@@ -46,6 +46,78 @@ pub use self::block::{BlockContext, BlockFormattingContext, compute_block_align_
+ #[cfg(feature = "flexbox")]
+ pub use self::flexbox::compute_flexbox_layout;
+ 
++#[cfg(feature = "research-flex-onepass")]
++pub use self::flexbox::research as flex_research;
++
++#[cfg(feature = "research-flex-gpu")]
++pub mod flex_research_gpu;
++
++#[cfg(feature = "research-flex-base")]
++pub use self::flexbox::research_base as flex_base_research;
++
++#[cfg(feature = "research-flex-base-gpu")]
++pub mod flex_base_research_gpu;
++
++#[cfg(feature = "research-flex-lines")]
++pub use self::flexbox::research_lines as flex_lines_research;
++
++#[cfg(feature = "research-flex-lines-gpu")]
++pub mod flex_lines_research_gpu;
++
++#[cfg(feature = "research-flex-cross")]
++pub use self::flexbox::research_cross as flex_cross_research;
++
++#[cfg(feature = "research-flex-cross-gpu")]
++pub mod flex_cross_research_gpu;
++
++#[cfg(feature = "research-grid-align")]
++pub use self::grid::grid_align_research;
++
++#[cfg(feature = "research-grid-align-gpu")]
++pub mod grid_align_research_gpu;
++
++#[cfg(feature = "research-grid-fr")]
++pub use self::grid::grid_fr_research;
++
++#[cfg(feature = "research-grid-fr-gpu")]
++pub mod grid_fr_research_gpu;
++
++#[cfg(feature = "research-grid-maximise")]
++pub use self::grid::grid_maximise_research;
++
++#[cfg(feature = "research-grid-maximise-gpu")]
++pub mod grid_maximise_research_gpu;
++
++#[cfg(feature = "research-grid-stretch")]
++pub use self::grid::grid_stretch_research;
++
++#[cfg(feature = "research-grid-stretch-gpu")]
++pub mod grid_stretch_research_gpu;
++
++#[cfg(all(
++    feature = "research-flex-gpu",
++    feature = "research-flex-base-gpu",
++    feature = "research-flex-lines-gpu",
++    feature = "research-flex-cross-gpu",
++    feature = "research-grid-fr-gpu",
++    feature = "research-grid-maximise-gpu",
++    feature = "research-grid-stretch-gpu",
++    feature = "research-grid-align-gpu"
++))]
++pub mod research_wave_gpu;
++
++#[cfg(any(
++    feature = "research-flex-gpu",
++    feature = "research-flex-base-gpu",
++    feature = "research-flex-lines-gpu",
++    feature = "research-flex-cross-gpu",
++    feature = "research-grid-fr-gpu",
++    feature = "research-grid-maximise-gpu",
++    feature = "research-grid-stretch-gpu",
++    feature = "research-grid-align-gpu"
++))]
++pub(crate) mod research_gpu;
++
+ #[cfg(feature = "grid")]
+ pub use self::grid::compute_grid_layout;
+ 

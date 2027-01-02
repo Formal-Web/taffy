@@ -11,6 +11,13 @@ use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, SizingMode};
 use crate::util::sys::{Vec, f32_max, f32_min};
 use crate::util::{FrontBackVecBuilder, MaybeMath, ResolveOrZero};
 
+#[cfg(feature = "research-grid-fr")]
+pub mod research;
+#[cfg(feature = "research-grid-maximise")]
+pub mod research_maximise;
+#[cfg(feature = "research-grid-stretch")]
+pub mod research_stretch;
+
 /// Takes an axis, and a list of grid items sorted firstly by whether they cross a flex track
 /// in the specified axis (items that don't cross a flex track first) and then by the number
 /// of tracks they cross in specified axis (ascending order).
@@ -333,6 +340,11 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
 
     // 11.6. Maximise Tracks
     // Distributes free space (if any) to tracks with FINITE growth limits, up to their limits.
+    #[cfg(feature = "research-grid-maximise")]
+    if !research_maximise::try_maximise_tracks_with_capture(axis_tracks, available_grid_space.get(axis)) {
+        maximise_tracks(axis_tracks, available_grid_space.get(axis));
+    }
+    #[cfg(not(feature = "research-grid-maximise"))]
     maximise_tracks(axis_tracks, available_grid_space.get(axis));
 
     // For the purpose of the final two expansion steps ("Expand Flexible Tracks" and "Stretch auto Tracks"), we only want to expand
@@ -351,6 +363,22 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
 
     // 11.7. Expand Flexible Tracks
     // This step sizes flexible tracks using the largest value it can assign to an fr without exceeding the available space.
+    #[cfg(feature = "research-grid-fr")]
+    if !research::try_expand_flexible_tracks_with_capture(axis_tracks, axis_available_space_for_expansion) {
+        expand_flexible_tracks(
+            tree,
+            axis,
+            axis_tracks,
+            other_axis_tracks,
+            items,
+            axis_min_size,
+            axis_max_size,
+            axis_available_space_for_expansion,
+            inner_node_size,
+            get_track_size_estimate,
+        );
+    }
+    #[cfg(not(feature = "research-grid-fr"))]
     expand_flexible_tracks(
         tree,
         axis,
@@ -367,6 +395,15 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
     // 11.8. Stretch auto Tracks
     // This step expands tracks that have an auto max track sizing function by dividing any remaining positive, definite free space equally amongst them.
     if axis_alignment == AlignContent::STRETCH {
+        #[cfg(feature = "research-grid-stretch")]
+        if !research_stretch::try_stretch_auto_tracks_with_capture(
+            axis_tracks,
+            axis_min_size,
+            axis_available_space_for_expansion,
+        ) {
+            stretch_auto_tracks(axis_tracks, axis_min_size, axis_available_space_for_expansion);
+        }
+        #[cfg(not(feature = "research-grid-stretch"))]
         stretch_auto_tracks(axis_tracks, axis_min_size, axis_available_space_for_expansion);
     }
 }

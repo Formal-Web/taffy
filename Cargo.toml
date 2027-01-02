@@ -22,6 +22,8 @@ slotmap = { version = "1.0.6", default-features = false, optional = true }
 rustc-hash = { version = "2", default-features = false, optional = true }
 smallvec = { version = "1.13", default-features = false, optional = true }
 cssparser = { version = "0.38.0", default-features = false, optional = true }
+wgpu = { version = "30", optional = true }
+pollster = { version = "0.4", optional = true }
 
 [package.metadata.docs.rs]
 # To test all the documentation related features, run:
@@ -89,8 +91,41 @@ alloc = []
 debug = ["std"]
 ## Internal feature for profiling
 profile = ["std"]
+## Enables the flexbox flexible-lengths research harness and the one-pass candidate solver.
+research-flex-onepass = ["flexbox", "std"]
+## Enables the wgpu batch candidate for flexible-length research.
+research-flex-gpu = ["research-flex-onepass", "dep:wgpu", "dep:pollster"]
+## Enables the flex base-size research harness and definite fast-path candidate.
+research-flex-base = ["flexbox", "std"]
+## Enables the wgpu batch candidate for flex base-size research.
+research-flex-base-gpu = ["research-flex-base", "dep:wgpu", "dep:pollster"]
+## Enables the flex line-collection research harness and candidate solver.
+research-flex-lines = ["flexbox", "std"]
+## Enables the wgpu batch candidate for flex line-collection research.
+research-flex-lines-gpu = ["research-flex-lines", "dep:wgpu", "dep:pollster"]
+## Enables the flex cross-size research harness and prepared candidate solver.
+research-flex-cross = ["flexbox", "std"]
+## Enables the wgpu batch candidate for flex cross-size research.
+research-flex-cross-gpu = ["research-flex-cross", "dep:wgpu", "dep:pollster"]
+## Enables the grid flexible-track research harness and candidate solver.
+research-grid-fr = ["grid", "std"]
+## Enables the wgpu batch candidate for grid flexible-track research.
+research-grid-fr-gpu = ["research-grid-fr", "dep:wgpu", "dep:pollster"]
+## Enables the grid maximize-tracks research harness and candidate solver.
+research-grid-maximise = ["grid", "std"]
+## Enables the wgpu batch candidate for grid maximize-tracks research.
+research-grid-maximise-gpu = ["research-grid-maximise", "dep:wgpu", "dep:pollster"]
+## Enables the CSS Grid track-alignment research harness and candidate solver.
+research-grid-align = ["grid", "std"]
+## Enables the wgpu batch candidate for CSS Grid track-alignment research.
+research-grid-align-gpu = ["research-grid-align", "dep:wgpu", "dep:pollster"]
+## Enables the grid stretch-auto-tracks research harness and candidate solver.
+research-grid-stretch = ["grid", "std"]
+## Enables the wgpu batch candidate for grid stretch-auto-tracks research.
+research-grid-stretch-gpu = ["research-grid-stretch", "dep:wgpu", "dep:pollster"]
 
 [dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 serde_json = "1.0.93"
 roxmltree = "0.21.1"
 taffy_test_helpers = { path = "tests/common"}
@@ -111,6 +146,64 @@ harness = false
 name = "basic"
 # This causes all the examples to be scraped for documentation, not just the basic example
 doc-scrape-examples = true
+
+[[example]]
+name = "layout_discovery_driver"
+path = "research/driver/main.rs"
+
+[[example]]
+name = "flex_research_bench"
+path = "research/flex/bench.rs"
+required-features = ["research-flex-onepass"]
+
+[[example]]
+name = "flex_base_research_bench"
+path = "research/flex-base/bench.rs"
+required-features = ["research-flex-base"]
+
+[[example]]
+name = "flex_lines_research_bench"
+path = "research/flex-lines/bench.rs"
+required-features = ["research-flex-lines"]
+
+[[example]]
+name = "flex_cross_research_bench"
+path = "research/flex-cross/bench.rs"
+required-features = ["research-flex-cross"]
+
+[[example]]
+name = "grid_align_research_bench"
+path = "research/grid-align/bench.rs"
+required-features = ["research-grid-align"]
+
+[[example]]
+name = "grid_fr_research_bench"
+path = "research/grid-fr/bench.rs"
+required-features = ["research-grid-fr"]
+
+[[example]]
+name = "grid_maximise_research_bench"
+path = "research/grid-maximise/bench.rs"
+required-features = ["research-grid-maximise"]
+
+[[example]]
+name = "grid_stretch_research_bench"
+path = "research/grid-stretch/bench.rs"
+required-features = ["research-grid-stretch"]
+
+[[example]]
+name = "mixed_wave_bench"
+path = "research/wave/bench.rs"
+required-features = [
+    "research-flex-base-gpu",
+    "research-flex-lines-gpu",
+    "research-flex-cross-gpu",
+    "research-grid-align-gpu",
+    "research-flex-gpu",
+    "research-grid-fr-gpu",
+    "research-grid-maximise-gpu",
+    "research-grid-stretch-gpu",
+]
 
 [workspace]
 members = [

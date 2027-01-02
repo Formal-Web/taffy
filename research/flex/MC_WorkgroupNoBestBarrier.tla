@@ -1,0 +1,4 @@
+---- MODULE MC_WorkgroupNoBestBarrier ----
+EXTENDS FlexWorkgroup
+B == {<<0,2>>, <<0,6>>, <<2,4>>, <<3,6>>}
+====

@@ -387,6 +387,11 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
 
     // 3. Determine the flex base size and hypothetical main size of each item.
     debug_log!("determine_flex_base_size");
+    #[cfg(feature = "research-flex-base")]
+    if !research_base::try_determine_flex_base_size(tree, &constants, available_space, &mut flex_items) {
+        determine_flex_base_size(tree, &constants, available_space, &mut flex_items);
+    }
+    #[cfg(not(feature = "research-flex-base"))]
     determine_flex_base_size(tree, &constants, available_space, &mut flex_items);
 
     #[cfg(feature = "debug")]
@@ -409,10 +414,27 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     let mut flex_lines = if constants.is_balance {
         collect_balanced_flex_lines(&constants, available_space, &mut flex_items)
     } else {
+        #[cfg(feature = "research-flex-lines")]
+        {
+            if let Some(lines) = research_lines::try_collect_flex_lines(&constants, available_space, &mut flex_items) {
+                lines
+            } else {
+                collect_flex_lines(&constants, available_space, &mut flex_items)
+            }
+        }
+        #[cfg(not(feature = "research-flex-lines"))]
         collect_flex_lines(&constants, available_space, &mut flex_items)
     };
     #[cfg(not(feature = "flexbox_balance"))]
+    #[cfg(not(feature = "research-flex-lines"))]
     let mut flex_lines = collect_flex_lines(&constants, available_space, &mut flex_items);
+    #[cfg(all(not(feature = "flexbox_balance"), feature = "research-flex-lines"))]
+    let mut flex_lines =
+        if let Some(lines) = research_lines::try_collect_flex_lines(&constants, available_space, &mut flex_items) {
+            lines
+        } else {
+            collect_flex_lines(&constants, available_space, &mut flex_items)
+        };
 
     // If container size is undefined, determine the container's main size
     // and then re-resolve gaps based on newly determined size
@@ -446,6 +468,13 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     // 6. Resolve the flexible lengths of all the flex items to find their used main size.
     debug_log!("resolve_flexible_lengths");
     for line in &mut flex_lines {
+        #[cfg(feature = "research-flex-onepass")]
+        {
+            research::capture_line(line, &constants);
+            if research::try_resolve_flexible_lengths_onepass(line, &constants) {
+                continue;
+            }
+        }
         resolve_flexible_lengths(line, &constants);
     }
 
@@ -454,17 +483,39 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     // 7. Determine the hypothetical cross size of each item.
     debug_log!("determine_hypothetical_cross_size");
     for line in &mut flex_lines {
+        #[cfg(feature = "research-flex-cross")]
+        if !research_cross::stock_reference_active()
+            && research_cross::try_solve_hypothetical_line(tree, line, &constants, known_dimensions, available_space)
+        {
+            continue;
+        }
         determine_hypothetical_cross_size(tree, line, &constants, known_dimensions, available_space);
     }
 
     // Calculate child baselines. This function is internally smart and only computes child baselines
     // if they are necessary.
     debug_log!("calculate_children_base_lines");
+    #[cfg(feature = "research-flex-cross")]
+    if research_cross::stock_reference_active()
+        || !research_cross::try_solve_baselines(tree, known_dimensions, available_space, &mut flex_lines, &constants)
+    {
+        calculate_children_base_lines(tree, known_dimensions, available_space, &mut flex_lines, &constants);
+    }
+    #[cfg(not(feature = "research-flex-cross"))]
     calculate_children_base_lines(tree, known_dimensions, available_space, &mut flex_lines, &constants);
 
     // 8. Calculate the cross size of each flex line.
     debug_log!("calculate_cross_size");
+    #[cfg(feature = "research-flex-cross")]
+    if research_cross::stock_reference_active()
+        || !research_cross::try_solve_line_cross_sizes(&mut flex_lines, known_dimensions, &constants)
+    {
+        calculate_cross_size(&mut flex_lines, known_dimensions, &constants);
+    }
+    #[cfg(not(feature = "research-flex-cross"))]
     calculate_cross_size(&mut flex_lines, known_dimensions, &constants);
+    #[cfg(feature = "research-flex-cross")]
+    research_cross::capture_after_cross_stages(&constants, known_dimensions, available_space, &flex_lines);
 
     // 9. Handle 'align-content: stretch'.
     debug_log!("handle_align_content_stretch");
@@ -3581,6 +3632,15 @@ mod balance {
         }
     }
 }
+
+#[cfg(feature = "research-flex-onepass")]
+pub mod research;
+#[cfg(feature = "research-flex-base")]
+pub mod research_base;
+#[cfg(feature = "research-flex-cross")]
+pub mod research_cross;
+#[cfg(feature = "research-flex-lines")]
+pub mod research_lines;
 
 #[cfg(feature = "content_size")]
 impl AlgoConstants {
