@@ -259,9 +259,7 @@ fn f32_max(a: f32, b: f32) -> f32 {
 
 /// Minimal tree needed by the stock definite-space branch of
 /// `expand_flexible_tracks`; the definite branch never calls tree methods.
-struct StockGridTree {
-    style: Style,
-}
+struct StockGridTree;
 
 impl TraversePartialTree for StockGridTree {
     type ChildIter<'a>
@@ -290,7 +288,7 @@ impl LayoutPartialTree for StockGridTree {
     type CustomIdent = DefaultCheapStr;
 
     fn get_core_container_style(&self, _node_id: NodeId) -> Self::CoreContainerStyle<'_> {
-        &self.style
+        unreachable!("stock grid definite expansion does not read styles")
     }
 
     fn set_unrounded_layout(&mut self, _node_id: NodeId, _layout: &crate::tree::Layout) {}
@@ -302,8 +300,8 @@ impl LayoutPartialTree for StockGridTree {
 
 /// Run Taffy's stock definite-space `expand_flexible_tracks` on one axis.
 fn expand_flexible_tracks_stock(tracks: &mut [GridTrack], available_space: f32) {
-    let mut tree = StockGridTree { style: Style::default() };
-    let mut items: Vec<GridItem> = Vec::new();
+    let mut tree = StockGridTree;
+    let mut items: [GridItem; 0] = [];
     let other_axis_tracks: [GridTrack; 0] = [];
     expand_flexible_tracks(
         &mut tree,

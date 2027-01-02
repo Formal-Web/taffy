@@ -298,51 +298,67 @@ trees:
 ```
 research/
   README.md
-  check-stock.sh       # verifies stock src diff matches approved-stock.patch
-  approved-stock.patch # approved edits to existing upstream src files
-  run-stage.sh         # model check + tests + driver result for one stage
+  check-stock.sh          # requires src diff to match approved-stock.patch
+  approved-stock.patch    # approved edits to existing upstream src files
+  check-protected.sh      # flags changes to person-owned harness files
+  protected-files.txt
+  protected-files.sha256
+  run-stage.sh            # source/model/test/compare/benchmark for one stage
   driver/
-    mod.rs             # shared Stage trait, comparison, timing and result writer
-    main.rs            # per-stage adapters
+    mod.rs                # shared driver, pass rules and tolerance
+    stock_adapters.rs     # person-owned stock argument preparation and calls
+    candidate_adapters.rs # agent-owned candidate inputs/preparation/calls
+    fixtures.rs           # XML test-fixture captured-input loader
+    main.rs               # stage registry
   <subject>/
     <Base>.tla
     <Refinement>.tla
     MC_<Config>.tla
     MC_<Config>.cfg
-    verify.sh          # runs the TLC configurations
-    results/           # generated driver result JSON files (gitignored)
+    verify.sh             # runs the TLC configurations
+    results/              # generated driver result JSON files (gitignored)
 ```
 
 Stock functions keep their upstream `fd161b1` bodies; candidate selection lives
 in the caller behind a Cargo feature. Run `research/check-stock.sh` to require
 the current diff of existing upstream source files to match
-`research/approved-stock.patch` byte for byte, as well as the upstream-line and
-feature-gate checks. Changes to existing Taffy source files therefore require
-an explicit approved-patch update.
+`research/approved-stock.patch` byte for byte. Changes to existing Taffy source
+files require an explicit approved-patch update.
 
-One command runs the model check, the stage differential and Taffy suite, and
-the shared driver benchmark/result for a stage:
+One command runs every check for a stage in order and stops at the first
+failure: approved stock patch, TLA+ model check, Taffy suite with the candidate,
+candidate/stock comparison plus baseline call isolation, then Criterion
+benchmark and result writing:
 
 ```sh
 research/run-stage.sh grid-maximise
 research/run-stage.sh flex --gpu
 ```
 
-The shared driver (`research/driver/mod.rs`) owns comparison and timing for
-every stage through the `Stage` trait. Each run compares the TLA+ model inputs,
-random inputs, captured Taffy inputs and explicit unsupported fallback inputs.
-It also counts entries into candidate code: stock must make zero candidate
-calls and a real candidate run must make at least one, so a baseline that calls
-the candidate fails. A deliberately altered candidate must fail the comparison
-while stock outputs stay unchanged.
+The shared driver (`research/driver/mod.rs`) owns comparison, pass rules and
+timing. Each adapter prepares all stock arguments (styles, trees, flex items,
+grid tracks) and candidate arguments (flat arrays) outside the timed region.
+Criterion `iter_batched_ref` prepares a fresh copy per measured call, and the
+timed region holds only the stage call over the prepared batch. For each stage
+and size the driver also times the same loop with the stage call left out (the
+empty run); a measurement is accepted only when the empty run is under 5% of
+the stock time, otherwise it is marked unreliable and no ratio is reported.
+Measurements are repeated to record spread; a candidate is marked faster only
+when its gain exceeds that spread. GPU candidates use timestamp-query kernel
+time, and GPU/parallel results record the machine's cores, OS and architecture.
 
-Timing uses Criterion and records stock, sequential CPU, parallel CPU with a
-persistent worker pool, and (with the stage's `--gpu` feature) GPU kernel and
-wall time, at each unit and batch size. Results are written to
-`research/<stage>/results/<commit>.json` with the current `HEAD` commit,
-corpus counts, call isolation, coverage, timings and machine data. Pass a
-stage's feature to `layout_discovery_driver` directly to run only the
-comparison/timing part.
+Correctness corpora are the TLA+ model inputs, random `f32` inputs, inputs
+captured from Taffy's XML test fixtures, and explicit unsupported fallback
+inputs. A stage with an empty captured set fails the run, and the result file
+records captured input counts and unit-size histogram. Candidate code is
+instrumented with a call counter: stock must make zero candidate calls and the
+candidate must make at least one. The result file records the commit and
+whether the working tree had uncommitted changes.
+
+Candidate adapters, candidates and their TLA+ refinements are agent-writable.
+The driver, run scripts, stock adapters, approved stock patch, reference model
+`.tla` files and pass rules are person-owned: `research/check-protected.sh`
+(also run in CI) flags any change to those paths for review.
 
 TLC runs use `tla2tools.jar` at the TLA+ Toolbox path by default; override with
 `TLA2TOOLS_JAR`, `TLC_WORKERS`, or `JAVA`. Each configuration runs in a

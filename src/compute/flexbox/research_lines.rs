@@ -207,8 +207,8 @@ pub(crate) fn gpu_fields(input: &FlexLinesContainerInput) -> Option<GpuFlexLines
     Some(GpuFlexLinesFields { mode_code: mode_code(mode), limit, gap: input.gap_main })
 }
 
-/// Run the stock line-collection stage on one public container input.
-pub fn solve_container_stock(input: &FlexLinesContainerInput) -> FlexLinesOutput {
+/// Build the prepared arguments for Taffy's stock line-collection stage.
+fn stock_parts(input: &FlexLinesContainerInput) -> (AlgoConstants, Size<AvailableSpace>, Vec<FlexItem>) {
     let dir = input.dir;
     let constants = AlgoConstants {
         dir,
@@ -245,7 +245,7 @@ pub fn solve_container_stock(input: &FlexLinesContainerInput) -> FlexLinesOutput
         inner_container_size: Size::ZERO,
     };
     let available_space = Size::MAX_CONTENT.with_main(dir, input.available_space_main);
-    let mut items: Vec<FlexItem> = input
+    let items: Vec<FlexItem> = input
         .item_hypothetical_outer_main
         .iter()
         .enumerate()
@@ -285,6 +285,12 @@ pub fn solve_container_stock(input: &FlexLinesContainerInput) -> FlexLinesOutput
             oof_candidates: OofCandidates::NONE,
         })
         .collect();
+    (constants, available_space, items)
+}
+
+/// Run the stock line-collection stage on one public container input.
+pub fn solve_container_stock(input: &FlexLinesContainerInput) -> FlexLinesOutput {
+    let (constants, available_space, mut items) = stock_parts(input);
     let counts =
         collect_flex_lines(&constants, available_space, &mut items).iter().map(|line| line.items.len()).collect();
     FlexLinesOutput { line_item_counts: counts }
@@ -466,6 +472,10 @@ struct PreparedContainer {
     input: FlexLinesContainerInput,
     supported: bool,
     output: FlexLinesOutput,
+    mode: Option<LineBreakMode>,
+    constants: AlgoConstants,
+    available_space: Size<AvailableSpace>,
+    stock_items: Vec<FlexItem>,
 }
 
 /// Prebuilt batch of flex line-collection containers for measuring solver
@@ -489,10 +499,16 @@ impl PreparedFlexLinesBatch {
                     supported_containers += 1;
                 }
                 total_items += input.item_hypothetical_outer_main.len();
+                let mode = line_break_mode(input);
+                let (constants, available_space, stock_items) = stock_parts(input);
                 PreparedContainer {
                     input: input.clone(),
                     supported,
                     output: FlexLinesOutput { line_item_counts: Vec::new() },
+                    mode,
+                    constants,
+                    available_space,
+                    stock_items,
                 }
             })
             .collect();
@@ -529,7 +545,12 @@ impl PreparedFlexLinesBatch {
     /// Solve every container with the stock implementation.
     pub fn solve_stock(&mut self) {
         for container in self.containers.iter_mut() {
-            container.output = solve_container_stock(&container.input);
+            let counts =
+                collect_flex_lines(&container.constants, container.available_space, &mut container.stock_items)
+                    .iter()
+                    .map(|line| line.items.len())
+                    .collect();
+            container.output = FlexLinesOutput { line_item_counts: counts };
         }
     }
 
@@ -537,7 +558,10 @@ impl PreparedFlexLinesBatch {
     pub fn solve_research(&mut self) {
         for container in self.containers.iter_mut() {
             container.output = if container.supported {
-                solve_container_research(&container.input).unwrap_or_else(|| solve_container_stock(&container.input))
+                match container.mode {
+                    Some(mode) => FlexLinesOutput { line_item_counts: line_counts_with_mode(&container.input, mode) },
+                    None => solve_container_stock(&container.input),
+                }
             } else {
                 solve_container_stock(&container.input)
             };

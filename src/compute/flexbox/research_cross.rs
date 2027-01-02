@@ -1245,7 +1245,6 @@ impl PreparedContainer {
             self.output.lines.clear();
             return;
         }
-        self.reset_stock();
         let _guard = StockReferenceGuard::enter();
         let mut rest = self.stock_items.as_mut_slice();
         let mut lines = Vec::with_capacity(self.line_counts.len());
@@ -1300,7 +1299,6 @@ impl PreparedContainer {
             self.solve_stock();
             return;
         }
-        self.reset_research();
         solve_container_candidate_in_place(&self.ctx, &mut self.work_lines, &mut self.output);
     }
 }
@@ -1351,9 +1349,11 @@ impl PreparedFlexCrossBatch {
         self.supported_containers
     }
 
-    /// Reset outputs.
+    /// Reset outputs and prepared inputs.
     pub fn reset(&mut self) {
         for container in self.containers.iter_mut() {
+            container.reset_stock();
+            container.reset_research();
             for line in container.output.lines.iter_mut() {
                 line.cross_size = 0.0;
                 for item in line.items.iter_mut() {

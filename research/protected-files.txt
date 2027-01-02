@@ -1,0 +1,15 @@
+research/approved-stock.patch
+research/check-protected.sh
+research/check-stock.sh
+research/driver/fixtures.rs
+research/driver/mod.rs
+research/driver/stock_adapters.rs
+research/flex/Flex.tla
+research/flex-base/FlexBase.tla
+research/flex-cross/FlexCross.tla
+research/flex-lines/FlexLines.tla
+research/grid-align/GridAlign.tla
+research/grid-fr/GridFr.tla
+research/grid-maximise/GridMaximise.tla
+research/grid-stretch/GridStretch.tla
+research/run-stage.sh

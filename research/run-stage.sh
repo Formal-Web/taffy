@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Run all correctness checks and the benchmark for one research stage, then
-# write the shared driver result under research/<stage>/results/<commit>.json.
+# Run all checks for one research stage, in order, stopping at the first failure:
+#   1. approved stock patch check
+#   2. TLA+ model check
+#   3. Taffy test suite with the candidate enabled
+#   4. candidate/stock comparison and baseline call-isolation check
+#   5. Criterion benchmark and result file
 #
 # Usage: research/run-stage.sh <stage> [--gpu]
 # Stages: grid-maximise grid-fr grid-stretch grid-align flex flex-base flex-lines flex-cross
@@ -41,11 +45,17 @@ if [[ $gpu -eq 1 ]]; then
     features="$feature,$gpu_feature"
 fi
 
+echo "== approved stock patch check: $stage =="
+"$ROOT/research/check-stock.sh"
+
 echo "== model check: $stage =="
 "$ROOT/research/$stage/verify.sh"
 
-echo "== differential and Taffy suite: $stage ($features) =="
+echo "== Taffy suite with candidate switched in: $stage ($features) =="
 cargo test --tests --features "$features"
 
+echo "== comparison and baseline call isolation: $stage =="
+cargo run --release --quiet --features "$features" --example layout_discovery_driver -- "$stage" --compare-only
+
 echo "== benchmark and result: $stage =="
-cargo run --release --features "$features" --example layout_discovery_driver -- "$stage"
+cargo run --release --quiet --features "$features" --example layout_discovery_driver -- "$stage" --benchmark

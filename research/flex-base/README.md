@@ -86,43 +86,18 @@ back per item.
 
 ## Benchmark
 
+Run the shared harness (model check, Taffy suite, comparison, Criterion timing and result file):
+
 ```sh
-cargo run --release --features research-flex-base --example flex_base_research_bench
-cargo run --release --features research-flex-base-gpu --example flex_base_research_bench
+research/run-stage.sh flex-base --gpu
 ```
 
-Data layout is 8 `f32` per item (`basis`, `style_min_main`,
-`transferred_min_main`, `transferred_max_main`, `has_max`, `padding_border_sum`,
-`margin_main`, `has_transferred_min`) plus 4 `f32` per container (`start`,
-`count`, padding, padding), and 5 `f32` output per item (`flex_basis`,
-`inner_flex_basis`, `resolved_minimum_main_size`, `hypothetical_inner_main`,
-`hypothetical_outer_main`). GPU compute times are timestamp-query kernel times
-only; data-layout conversion, upload, dispatch and readback are architectural
-costs recorded separately (`gpu serial transfer`/`gpu workgroup xfer` lines)
-and are not part of the compute comparison.
+Measured with the shared driver on 8 cores (macos/aarch64); commit `9e9a1ba6804409d361b434d10aa6990b127480cc` with dirty working tree. Captured corpus: 128 inputs, unit sizes 0..2 (total 156). Empty-run overhead is required to be under 5% of stock time; a ratio is reported only for reliable measurements, and `faster` requires the gain to exceed repeat spread.
 
-Measured results on an 8-thread host (5,000 containers / 20,000-22,000 items;
-2,000 100-item containers = 200,000 items; captured workload 300 containers,
-1,337 items, 93 fully-supported containers and 963 supported items = 72.0% item
-coverage):
+- batch 1: u1: seq 0.96x, par 0.97x, gpu 0.00x; u4: seq 1.81x, par 1.81x, gpu 0.01x (seq faster, parallel faster); u16: seq 1.17x, par 1.13x, gpu 0.03x; u64: seq 1.67x, par 1.65x, gpu 0.11x (seq faster, parallel faster); u128: seq 1.60x, par 1.68x, gpu 0.21x (seq faster, parallel faster).
+- batch 16: u1: seq 1.03x, par 0.01x, gpu 0.04x; u4: seq 1.78x, par 0.05x, gpu 0.12x (seq faster); u16: seq 1.21x, par 0.13x, gpu 0.42x; u64: seq 1.62x, par 0.36x, gpu 1.62x (seq faster, GPU faster); u128: seq 1.52x, par 0.42x, gpu 2.64x (seq faster, GPU faster).
+- batch 64: u1: seq 1.00x, par 0.07x, gpu 0.16x; u4: seq 2.06x, par 0.17x, gpu 0.49x (seq faster); u16: seq 1.09x, par 0.41x, gpu 1.81x (GPU faster); u64: seq 1.24x, par 0.36x, gpu 3.87x (GPU faster); u128: seq 1.66x, par 0.44x, gpu 8.35x (seq faster, GPU faster).
 
-- CPU definite fast path is 2.19x stock on captured supported containers (4.5
-  items/container), 1.90x on 4-item containers, and 1.71x on 100-item
-  containers; parallel CPU across containers is 2.72x, 2.43x, and 1.97x
-  respectively. On the mixed captured corpus (unsupported items falling back)
-  sequential is 1.66x and parallel 2.65x.
-- GPU serial-per-item compute is 9.67x stock on captured supported containers
-  (4.7 ns/container, 1.0 ns/item), 7.45x on 4-item containers (4.3 ns/container),
-  and 9.93x on 100-item containers (73.8 ns/container).
-- GPU workgroup-per-container compute is 3.69x, 2.59x, and 9.14x on those
-  shapes, consistently slower than serial-per-item across the measured
-  crossover (1.05-2.01x workgroup/serial).
-- Within-container item parallel with threads spawned per container is a
-  measured dead end: 30-52 us/container versus 16 ns (4 items) and 409 ns (100
-  items) sequential because thread creation and barriers dominate. A persistent
-  within-item pool/SIMD formulation is structurally inapplicable (a base-size
-  item is a single scalar record); per-item GPU parallelism is the useful
-  within-container parallelism.
 
 Open candidate work: extend the fast path to content/auto-basis items with
 prepared child measurements (the current public input already carries the

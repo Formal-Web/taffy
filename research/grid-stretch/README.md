@@ -84,41 +84,18 @@ min size and non-finite inputs always use stock.
 
 ## Benchmark
 
+Run the shared harness (model check, Taffy suite, comparison, Criterion timing and result file):
+
 ```sh
-cargo run --release --features research-grid-stretch --example grid_stretch_research_bench
-cargo run --release --features research-grid-stretch-gpu --example grid_stretch_research_bench
+research/run-stage.sh grid-stretch --gpu
 ```
 
-Data layout is 4 `f32` per track (`base_size`, `is_auto` flag, two padding
-words), 4 `f32` per axis (`start`, `track_count`, expansion target, padding),
-and 1 `f32` output per track. Inputs are uploaded per batch and outputs read
-back. GPU compute time uses timestamp queries around the compute pass only; GPU
-wall time is the full call including host packing, buffer creation, upload,
-dispatch and readback. Prepared CPU batches reset outputs outside the timed
-region.
+Measured with the shared driver on 8 cores (macos/aarch64); commit `9e9a1ba6804409d361b434d10aa6990b127480cc` with dirty working tree. Captured corpus: 248 inputs, unit sizes 3..5 (total 984). Empty-run overhead is required to be under 5% of stock time; a ratio is reported only for reliable measurements, and `faster` requires the gain to exceed repeat spread.
 
-Measured results on an 8-thread host (20,000 captured/synthetic axes, 2,000
-100-track axes; the captured workload mixed 200 random grids with definite,
-auto-with-min-size and auto containers, giving 497 axes with 417 supported):
+- batch 1: u1: seq unreliable, par unreliable, gpu unreliable; u4: seq 0.52x, par 0.55x, gpu 0.00x; u16: seq 0.45x, par 0.40x, gpu 0.00x; u64: seq 0.51x, par 0.48x, gpu 0.00x; u128: seq 0.54x, par 0.56x, gpu 0.01x.
+- batch 16: u1: seq 0.55x, par 0.00x, gpu 0.00x; u4: seq 0.60x, par 0.01x, gpu 0.01x; u16: seq 0.35x, par 0.01x, gpu 0.01x; u64: seq 0.51x, par 0.07x, gpu 0.02x; u128: seq 0.60x, par 0.15x, gpu 0.11x.
+- batch 64: u1: seq 0.53x, par 0.01x, gpu 0.02x; u4: seq 0.88x, par 0.04x, gpu 0.06x; u16: seq 0.36x, par 0.05x, gpu 0.04x; u64: seq 0.42x, par 0.23x, gpu 0.08x; u128: seq 0.42x, par 0.45x, gpu 0.43x.
 
-- CPU fused candidate is 1.39x stock on captured supported axes (9.2
-  tracks/axis), 0.99x on 4-track axes, and 1.01x on 100-track axes; parallel CPU
-  across axes is 2.90x, 3.57x, and 3.13x respectively.
-- GPU serial-per-axis compute is 2.19x stock on captured supported axes (10.3
-  ns/axis), 5.53x on 4-track axes (4.1 ns/axis), and 3.28x on 100-track axes
-  (129.2 ns/axis).
-- GPU workgroup-per-axis compute is 0.21x, 0.21x, and 3.27x on those shapes.
-  Its measured crossover is around 96 tracks (workgroup/serial 1.09x at 64,
-  0.80x at 96, 0.63x at 128, 0.44x at 200, 0.31x at 512), which sets the `Auto`
-  threshold.
-- GPU compute times exclude data-layout conversion, upload, dispatch and
-  readback; those architecture-level costs are measured separately by the
-  benchmark's wall/transfer lines and the wave experiment, and are not part of
-  the compute comparison.
-- Within-axis CPU parallel with threads spawned per axis is a measured dead
-  end: 52-93 us/axis versus 15 ns/axis (4 tracks) and 551 ns/axis (100 tracks)
-  sequential because thread creation and barriers dominate. A persistent
-  within-axis pool or SIMD formulation is still untested.
 
 Open candidate work: replace the workgroup lane-0 reduction with a parallel
 reduction tree, test a persistent within-axis CPU pool or SIMD formulation, and

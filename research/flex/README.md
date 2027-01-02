@@ -147,25 +147,15 @@ grid subject in the shared wave/arena experiment (`research/wave`).
 
 ## Benchmark
 
+Run the shared harness (model check, Taffy suite, comparison, Criterion timing and result file):
+
 ```sh
-cargo run --release --features research-flex-onepass --example flex_research_bench
-cargo run --release --features research-flex-gpu    --example flex_research_bench
+research/run-stage.sh flex --gpu
 ```
 
-The bench captures lines from randomly generated Taffy flex trees, checks the
-candidate against stock, and reports per-line and per-item times for stock,
-one-pass sequential, one-pass parallel across lines, and (with the GPU feature)
-the GPU batch with explicit serial-per-line and workgroup-per-line kernels.
-The report uses timestamp queries around the GPU compute pass only, excluding
-upload/readback/marshalling. Measured results on an 8-thread host: the
-event-sweep CPU candidate is 1.27x over stock on captured supported lines and
-1.44x on 100-item lines; parallel CPU across lines is 1.82x on captured
-supported lines and 4.91x on 100-item lines. GPU serial-per-line is 6.38x over
-stock on captured supported lines (9.9 ns/line), 12.77x on 4-item lines (6.5
-ns/line), and 6.33x on 100-item lines (630 ns/line); GPU workgroup-per-line is
-6.20x on 100-item lines (643 ns/line).
+Measured with the shared driver on 8 cores (macos/aarch64); commit `9e9a1ba6804409d361b434d10aa6990b127480cc` with dirty working tree. Captured corpus: 104 inputs, unit sizes 0..2 (total 120). Empty-run overhead is required to be under 5% of stock time; a ratio is reported only for reliable measurements, and `faster` requires the gain to exceed repeat spread.
 
-Within-line CPU parallel with threads spawned per line is a measured dead end:
-58-88 us/line versus 77 ns/line (4 items) and 2.4 us/line (100 items)
-sequential, because thread creation and synchronization dominate. A persistent
-within-line pool or SIMD formulation is still untested.
+- batch 1: u1: seq 0.75x, par 0.82x, gpu 0.00x; u4: seq 0.90x, par 0.88x, gpu 0.00x; u16: seq 0.80x, par 0.68x, gpu 0.00x; u64: seq 1.25x, par 1.31x, gpu 0.00x (parallel faster); u128: seq 1.19x, par 1.12x, gpu 0.02x.
+- batch 16: u1: seq 0.76x, par 0.01x, gpu 0.01x; u4: seq 1.11x, par 0.04x, gpu 0.02x; u16: seq 1.02x, par 0.14x, gpu 0.02x; u64: seq 0.90x, par 0.53x, gpu 0.03x; u128: seq 1.58x, par 1.17x, gpu 0.27x (seq faster).
+- batch 64: u1: seq 0.65x, par 0.04x, gpu 0.04x; u4: seq 1.11x, par 0.13x, gpu 0.08x (seq faster); u16: seq 1.47x, par 0.61x, gpu 0.08x (seq faster); u64: seq 1.69x, par 2.54x, gpu 0.19x (seq faster, parallel faster); u128: seq 1.89x, par 4.34x, gpu 1.84x (seq faster, parallel faster, GPU faster).
+

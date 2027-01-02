@@ -221,6 +221,14 @@ jobs:
       - run: cargo build --no-default-features --features grid,flexbox,block_layout,taffy_tree
       - run: cargo test --tests  --no-default-features --features grid,flexbox,block_layout,taffy_tree
 
+  protected-research-files:
+    name: "Review protected research harness files"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check protected files
+        run: research/check-protected.sh
+
   fmt:
     name: Rustfmt
     runs-on: ubuntu-latest

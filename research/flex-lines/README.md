@@ -88,47 +88,18 @@ public batch helpers return `None` for unsupported containers.
 
 ## Benchmark
 
+Run the shared harness (model check, Taffy suite, comparison, Criterion timing and result file):
+
 ```sh
-cargo run --release --features research-flex-lines --example flex_lines_research_bench
-cargo run --release --features research-flex-lines-gpu --example flex_lines_research_bench
+research/run-stage.sh flex-lines --gpu
 ```
 
-Data layout is one `f32` per item (hypothetical outer main size), 8 `f32` per
-container (`start`, `count`, `mode`, `limit`, `gap`, padding), and one output
-`f32` line-end marker per item. GPU compute times are timestamp-query kernel
-times only; data-layout conversion, upload, dispatch and readback are separate
-architectural costs (`transfer` lines) and not part of the compute comparison.
+Measured with the shared driver on 8 cores (macos/aarch64); commit `9e9a1ba6804409d361b434d10aa6990b127480cc` with dirty working tree. Captured corpus: 128 inputs, unit sizes 0..2 (total 156). Empty-run overhead is required to be under 5% of stock time; a ratio is reported only for reliable measurements, and `faster` requires the gain to exceed repeat spread.
 
-Measured on the 8-thread host (5,000 captured containers / 26,267 items;
-400 captured containers / 2,101 items with 100% supported coverage; 5,000
-4-item containers; 2,000 100-item containers; crossover 1,000 containers per
-size):
+- batch 1: u1: seq 1.57x, par 1.55x, gpu 0.00x (seq faster, parallel faster); u4: seq 3.31x, par 3.22x, gpu 0.00x (seq faster, parallel faster); u16: seq 2.71x, par 3.33x, gpu 0.00x (seq faster, parallel faster); u64: seq 2.44x, par 2.49x, gpu 0.00x (seq faster, parallel faster); u128: seq 2.06x, par 2.11x, gpu 0.00x (seq faster, parallel faster).
+- batch 16: u1: seq 1.69x, par 0.02x, gpu 0.03x (seq faster); u4: seq 3.27x, par 0.05x, gpu 0.05x (seq faster); u16: seq 3.71x, par 0.07x, gpu 0.04x (seq faster); u64: seq 2.47x, par 0.09x, gpu 0.03x (seq faster); u128: seq 1.83x, par 0.18x, gpu 0.03x (seq faster).
+- batch 64: u1: seq 1.96x, par 0.07x, gpu 0.12x (seq faster); u4: seq 3.01x, par 0.18x, gpu 0.21x (seq faster); u16: seq 3.35x, par 0.26x, gpu 0.20x (seq faster); u64: seq 2.39x, par 0.42x, gpu 0.15x (seq faster); u128: seq 1.63x, par 0.57x, gpu 0.12x (seq faster).
 
-- CPU sequential candidate is 3.72x stock on the mixed captured corpus
-  (94.3 -> 25.3 ns/container, 18.0 -> 4.8 ns/item), 3.94x on captured
-  supported containers, 3.15x on 4-item containers, and 2.79x on 100-item
-  containers. Across-container parallel CPU is 5.55x, 8.85x, 8.30x and 6.16x
-  respectively.
-- GPU serial-per-container compute is 11.18x stock on captured supported
-  containers (7.6 ns/container, 1.4 ns/item), 16.59x on 4-item containers
-  (3.7 ns/container), and 6.88x on 100-item containers (112.6 ns/container).
-  Upload+dispatch+readback wall is 138.9 ns/container on the captured corpus
-  and 807.4 ns/container for 100-item containers.
-- GPU workgroup-per-container compute is a measured dead end: 76.0 ns/container
-  on captured supported, 76.3 on 4-item, 427.2 on 100-item (workgroup/serial
-  5.76x at 1 item, 2.49x at 64, 2.14x at 256) because the greedy recurrence is
-  sequential and parallel load/output do not offset shared-memory barriers.
-- Within-container prefix-parallel CPU is a measured dead end: 33,489
-  ns/container (2 threads) and 51,741 (4 threads) versus 24.7 sequential on
-  4-item containers; 28,824/46,254 ns versus 265.6 on 100-item containers.
-  Thread setup dominates and f32 reassociation requires the exact-integer
-  fallback guard.
-
-GPU coverage is 100% of the captured line-collection workload. An integrator
-needs a flattened item-size/container-descriptor arena, batches large enough to
-amortize upload/readback (this lab's transfer wall still exceeds stock for
-small batches), and a sequential stock fallback for unsupported values and for
-balanced lines.
 
 Open candidate work: cover `collect_balanced_flex_lines` as its own subject
 (the balancing stage has real independent line-count search work), and fold

@@ -83,47 +83,18 @@ Both are Cargo features, default-build off, with stock as the default.
 
 ## Benchmark
 
+Run the shared harness (model check, Taffy suite, comparison, Criterion timing and result file):
+
 ```sh
-cargo run --release --features research-flex-cross --example flex_cross_research_bench
-cargo run --release --features research-flex-cross-gpu --example flex_cross_research_bench
+research/run-stage.sh flex-cross --gpu
 ```
 
-Data layout for GPU: 16 `f32` per item (`skip`, measurement flags/values,
-transferred clamp fields, padding/border, margin, initial hypothetical cross,
-baseline measurement, margin top), 14 `f32` per line (item start/count, line
-mode, node/min/max cross, padding/border, participant count), and outputs of
-3 `f32` per item plus 1 `f32` per line. GPU compute is timestamp-query kernel
-time only; conversion, upload, dispatch and readback are reported separately
-(`transfer` lines).
+Measured with the shared driver on 8 cores (macos/aarch64); commit `9e9a1ba6804409d361b434d10aa6990b127480cc` with dirty working tree. Captured corpus: 104 inputs, unit sizes 0..2 (total 120). Empty-run overhead is required to be under 5% of stock time; a ratio is reported only for reliable measurements, and `faster` requires the gain to exceed repeat spread.
 
-Measured on the 8-thread host (5,000 captured containers / 6,226 lines /
-22,563 items, 100% supported item coverage; 5,000 4-item lines; 2,000 100-item
-lines; crossover 1,000 containers per size):
+- batch 1: u1: seq 1.49x, par 1.27x, gpu 0.00x; u4: seq 1.26x, par 1.23x, gpu 0.00x; u16: seq 1.19x, par 0.96x, gpu 0.00x; u64: seq 1.11x, par 0.89x, gpu 0.00x; u128: seq 1.32x, par 1.03x, gpu 0.03x (seq faster).
+- batch 16: u1: seq 1.50x, par 0.03x, gpu 0.04x (seq faster); u4: seq 1.11x, par 0.04x, gpu 0.04x; u16: seq 1.20x, par 0.08x, gpu 0.05x; u64: seq 1.08x, par 0.19x, gpu 0.05x; u128: seq 1.10x, par 0.29x, gpu 0.51x.
+- batch 64: u1: seq 1.53x, par 0.09x, gpu 0.16x (seq faster); u4: seq 1.22x, par 0.11x, gpu 0.17x; u16: seq 1.32x, par 0.25x, gpu 0.22x (seq faster); u64: seq 0.93x, par 0.26x, gpu 0.18x; u128: seq 1.12x, par 0.27x, gpu 1.76x (GPU faster).
 
-- CPU sequential candidate is 1.09x stock on the mixed captured corpus
-  (93.5 -> 85.9 ns/container, 20.7 -> 19.0 ns/item), 1.04x on captured
-  supported containers, 1.10x on 4-item lines, and 0.98x on 100-item lines.
-  Across-container parallel CPU is 2.57x, 2.95x, 2.73x and 2.45x respectively.
-- GPU serial-per-line compute is 6.24x stock on captured supported containers
-  (14.2 ns/container, 3.2 ns/item), 8.05x on 4-item lines (11.5 ns/container),
-  and 12.49x on 100-item lines (181.8 ns/container). GPU workgroup-per-line is
-  16.42x stock on 100-item lines (138.4 ns/container, 1.4 ns/item).
-- GPU crossover (workgroup/serial): 15.69x slower at 1 item, 5.43x at 8,
-  1.64x at 32, 1.01x at 64, 0.75x at 100, 0.61x at 128, 0.45x at 256; above
-  256 items the explicit workgroup kernel routes to serial. `Auto` therefore
-  chooses workgroup only for 96..=256 item lines.
-- Within-container CPU line-parallel with threads spawned per container is a
-  measured dead end: 33,798 ns/container (2 threads) and 49,893 (4 threads)
-  versus 77.8 sequential on 4-item containers; 31,229/47,397 ns versus 1,703
-  on 100-item containers. Thread creation dominates.
-- Transfer wall is 556.9 ns/container captured and 8,003.6 ns/container on
-  100-item lines for the serial kernel; the captured workload averages 3.6
-  items/line, so the workgroup kernel is not selected there.
-
-An integrator needs the flattened item/line arena, batches large enough to
-amortize upload/readback, and the stock fallback for unsupported values. The
-workgroup win appears only for fat lines (roughly 96+ items per line); typical
-captured flex lines use the serial-per-line kernel.
 
 Open candidate work: fold prepared cross-size outputs into a real flex layout
 pipeline (line cross sizes feed the used-cross-size/alignment stages), extend

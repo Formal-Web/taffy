@@ -260,11 +260,11 @@ impl LayoutFlexboxContainer for StockBaseTree {
     }
 }
 
-fn stock_outputs_from_prepared(
+fn build_stock_args(
     container: &FlexBaseContainerSizing,
     items: &[FlexBaseItemSizing],
     measured: &[(f32, f32)],
-) -> Vec<FlexBaseInternalOutput> {
+) -> (StockBaseTree, AlgoConstants, Vec<FlexItem>) {
     let styles: Vec<Style> = items.iter().map(style_for_base_item).collect();
     let measurements: Vec<(f32, f32, bool)> = items
         .iter()
@@ -273,11 +273,10 @@ fn stock_outputs_from_prepared(
             (*measured_max, *measured_min, base_measurement_needed(container, item))
         })
         .collect();
-    let mut tree =
+    let tree =
         StockBaseTree { container_style: Style::default(), styles, measurements, base_taken: vec![false; items.len()] };
     let constants = base_constants(container);
-    let dir = container.dir;
-    let mut flex_items: Vec<FlexItem> = items
+    let flex_items: Vec<FlexItem> = items
         .iter()
         .enumerate()
         .map(|(index, item)| FlexItem {
@@ -316,7 +315,10 @@ fn stock_outputs_from_prepared(
             oof_candidates: OofCandidates::NONE,
         })
         .collect();
-    determine_flex_base_size(&mut tree, &constants, container.available_space, &mut flex_items);
+    (tree, constants, flex_items)
+}
+
+fn flex_items_to_outputs(flex_items: &[FlexItem], dir: FlexDirection) -> Vec<FlexBaseInternalOutput> {
     flex_items
         .iter()
         .map(|child| FlexBaseInternalOutput {
@@ -328,6 +330,16 @@ fn stock_outputs_from_prepared(
             hypothetical_outer_main: child.hypothetical_outer_size.main(dir),
         })
         .collect()
+}
+
+fn stock_outputs_from_prepared(
+    container: &FlexBaseContainerSizing,
+    items: &[FlexBaseItemSizing],
+    measured: &[(f32, f32)],
+) -> Vec<FlexBaseInternalOutput> {
+    let (mut tree, constants, mut flex_items) = build_stock_args(container, items, measured);
+    determine_flex_base_size(&mut tree, &constants, container.available_space, &mut flex_items);
+    flex_items_to_outputs(&flex_items, container.dir)
 }
 
 /// The prepared inputs for flex base-size resolution for one flex container.
@@ -883,6 +895,10 @@ pub fn solve_batch_dispatch_parallel(
 struct PreparedContainer {
     container: FlexBaseContainerSizing,
     items: Vec<PreparedItem>,
+    stock_tree: StockBaseTree,
+    stock_constants: AlgoConstants,
+    stock_items: Vec<FlexItem>,
+    stock_solved: bool,
 }
 
 struct PreparedItem {
@@ -936,9 +952,13 @@ impl PreparedFlexBaseBatch {
                             },
                         }
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
                 let _ = container_supported;
-                PreparedContainer { container, items }
+                let sizing: Vec<FlexBaseItemSizing> = items.iter().map(|prepared| prepared.item).collect();
+                let measured: Vec<(f32, f32)> =
+                    items.iter().map(|prepared| (prepared.measured_max, prepared.measured_min)).collect();
+                let (stock_tree, stock_constants, stock_items) = build_stock_args(&container, &sizing, &measured);
+                PreparedContainer { container, items, stock_tree, stock_constants, stock_items, stock_solved: false }
             })
             .collect();
         Self { containers, supported_items, total_items }
@@ -964,7 +984,7 @@ impl PreparedFlexBaseBatch {
         self.supported_items
     }
 
-    /// Reset outputs to zero.
+    /// Reset outputs to zero and restore prepared stock inputs.
     pub fn reset(&mut self) {
         for container in self.containers.iter_mut() {
             for item in container.items.iter_mut() {
@@ -977,25 +997,48 @@ impl PreparedFlexBaseBatch {
                     hypothetical_outer_main: 0.0,
                 };
             }
-        }
-    }
-
-    /// Solve every item with Taffy's stock implementation.
-    pub fn solve_stock(&mut self) {
-        for container in self.containers.iter_mut() {
             let items: Vec<FlexBaseItemSizing> = container.items.iter().map(|prepared| prepared.item).collect();
             let measured: Vec<(f32, f32)> =
                 container.items.iter().map(|prepared| (prepared.measured_max, prepared.measured_min)).collect();
-            let outputs = stock_outputs_from_prepared(&container.container, &items, &measured);
-            for (prepared, output) in container.items.iter_mut().zip(outputs.into_iter()) {
-                prepared.output = output;
-            }
+            let (tree, constants, flex_items) = build_stock_args(&container.container, &items, &measured);
+            container.stock_tree = tree;
+            container.stock_constants = constants;
+            container.stock_items = flex_items;
+            container.stock_tree.base_taken.fill(false);
+            container.stock_solved = false;
         }
+    }
+
+    /// Run Taffy's stock stage on every prepared container.
+    pub fn solve_stock(&mut self) {
+        for container in self.containers.iter_mut() {
+            determine_flex_base_size(
+                &mut container.stock_tree,
+                &container.stock_constants,
+                container.container.available_space,
+                &mut container.stock_items,
+            );
+            container.stock_solved = true;
+        }
+    }
+
+    /// Collect outputs from the last stock stage calls.
+    pub fn stock_outputs(&self) -> Vec<Vec<FlexBaseItemOutput>> {
+        self.containers
+            .iter()
+            .map(|container| {
+                flex_items_to_outputs(&container.stock_items, container.container.dir)
+                    .into_iter()
+                    .map(output_from_internal)
+                    .collect()
+            })
+            .collect()
     }
 
     /// Solve every item with the research dispatch path.
     pub fn solve_research(&mut self) {
         for container in self.containers.iter_mut() {
+            container.stock_solved = false;
             let fast: Option<Vec<FlexBaseInternalOutput>> =
                 if container.items.is_empty() {
                     None
@@ -1028,7 +1071,16 @@ impl PreparedFlexBaseBatch {
     pub fn outputs(&self) -> Vec<Vec<FlexBaseItemOutput>> {
         self.containers
             .iter()
-            .map(|container| container.items.iter().map(|item| output_from_internal(item.output)).collect())
+            .map(|container| {
+                if container.stock_solved {
+                    flex_items_to_outputs(&container.stock_items, container.container.dir)
+                        .into_iter()
+                        .map(output_from_internal)
+                        .collect()
+                } else {
+                    container.items.iter().map(|item| output_from_internal(item.output)).collect()
+                }
+            })
             .collect()
     }
 }
