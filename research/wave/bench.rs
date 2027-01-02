@@ -17,6 +17,11 @@
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
+use taffy::compute::flex_align_research::{
+    FlexAlignContainerInput, PreparedFlexAlignBatch, solve_container_stock as solve_flex_align_stock,
+    start_capture as start_flex_align_capture, stop_capture as stop_flex_align_capture,
+};
+use taffy::compute::flex_align_research_gpu::GpuFlexAlignSolver;
 use taffy::compute::flex_base_research::{
     FlexBaseContainerInput, PreparedFlexBaseBatch, solve_container_stock as solve_flex_base_stock,
     start_capture as start_flex_base_capture, stop_capture as stop_flex_base_capture,
@@ -67,8 +72,10 @@ fn capture_mixed_workload() -> (
     Vec<GridAlignAxisInput>,
     Vec<FlexLinesContainerInput>,
     Vec<FlexCrossContainerInput>,
+    Vec<FlexAlignContainerInput>,
 ) {
     start_flex_base_capture();
+    start_flex_align_capture();
     start_flex_cross_capture();
     start_flex_lines_capture();
     start_align_capture();
@@ -123,6 +130,7 @@ fn capture_mixed_workload() -> (
     }
     let flex_base_inputs = stop_flex_base_capture();
     let flex_cross_inputs = stop_flex_cross_capture();
+    let flex_align_inputs = stop_flex_align_capture();
     let flex_lines_inputs = stop_flex_lines_capture();
     let align_inputs = stop_align_capture();
     let flex_inputs = stop_flex_capture();
@@ -139,6 +147,7 @@ fn capture_mixed_workload() -> (
         align_inputs,
         flex_lines_inputs,
         flex_cross_inputs,
+        flex_align_inputs,
     )
 }
 
@@ -158,9 +167,11 @@ fn measure_stock(
     align_inputs: &[GridAlignAxisInput],
     flex_lines_inputs: &[FlexLinesContainerInput],
     flex_cross_inputs: &[FlexCrossContainerInput],
+    flex_align_inputs: &[FlexAlignContainerInput],
     iterations: usize,
 ) -> Duration {
     let mut flex_base_batch = PreparedFlexBaseBatch::new(flex_base_inputs);
+    let mut flex_align_batch = PreparedFlexAlignBatch::new(flex_align_inputs);
     let mut flex_lines_batch = PreparedFlexLinesBatch::new(flex_lines_inputs);
     let mut flex_cross_batch = PreparedFlexCrossBatch::new(flex_cross_inputs);
     let mut align_batch = PreparedGridAlignBatch::new(align_inputs);
@@ -176,6 +187,8 @@ fn measure_stock(
     flex_lines_batch.solve_stock();
     flex_cross_batch.reset();
     flex_cross_batch.solve_stock();
+    flex_align_batch.reset();
+    flex_align_batch.solve_stock();
     flex_batch.reset();
     flex_batch.solve_stock();
     grid_batch.reset();
@@ -189,6 +202,7 @@ fn measure_stock(
         flex_base_batch.reset();
         flex_lines_batch.reset();
         flex_cross_batch.reset();
+        flex_align_batch.reset();
         flex_batch.reset();
         grid_batch.reset();
         maximise_batch.reset();
@@ -198,6 +212,7 @@ fn measure_stock(
         flex_base_batch.solve_stock();
         flex_lines_batch.solve_stock();
         flex_cross_batch.solve_stock();
+        flex_align_batch.solve_stock();
         flex_batch.solve_stock();
         maximise_batch.solve_stock();
         grid_batch.solve_stock();
@@ -207,6 +222,7 @@ fn measure_stock(
         black_box(&flex_base_batch);
         black_box(&flex_lines_batch);
         black_box(&flex_cross_batch);
+        black_box(&flex_align_batch);
         black_box(&flex_batch);
         black_box(&grid_batch);
         black_box(&maximise_batch);
@@ -227,6 +243,7 @@ fn main() {
         align_inputs,
         flex_lines_inputs,
         flex_cross_inputs,
+        flex_align_inputs,
     ) = capture_mixed_workload();
     let flex_supported =
         flex_inputs.iter().filter(|input| taffy::compute::flex_research::onepass_supported(input)).count();
@@ -244,16 +261,20 @@ fn main() {
         flex_lines_inputs.iter().filter(|input| taffy::compute::flex_lines_research::research_supported(input)).count();
     let flex_cross_supported =
         flex_cross_inputs.iter().filter(|input| taffy::compute::flex_cross_research::research_supported(input)).count();
+    let flex_align_supported =
+        flex_align_inputs.iter().filter(|input| taffy::compute::flex_align_research::research_supported(input)).count();
     let align_supported =
         align_inputs.iter().filter(|input| taffy::compute::grid_align_research::research_supported(input)).count();
     println!(
-        "captured mixed workload: {} flex base containers ({} supported), {} flex line containers ({} supported), {} flex cross containers ({} supported), {} flex lines ({} supported), {} grid axes ({} supported), {} maximize axes ({} supported), {} stretch axes ({} supported), {} align axes ({} supported)",
+        "captured mixed workload: {} flex base containers ({} supported), {} flex line containers ({} supported), {} flex cross containers ({} supported), {} flex align containers ({} supported), {} flex lines ({} supported), {} grid axes ({} supported), {} maximize axes ({} supported), {} stretch axes ({} supported), {} align axes ({} supported)",
         flex_base_inputs.len(),
         flex_base_supported,
         flex_lines_inputs.len(),
         flex_lines_supported,
         flex_cross_inputs.len(),
         flex_cross_supported,
+        flex_align_inputs.len(),
+        flex_align_supported,
         flex_inputs.len(),
         flex_supported,
         grid_inputs.len(),
@@ -276,8 +297,9 @@ fn main() {
         wave_align,
         wave_flex_lines,
         wave_flex_cross,
+        wave_flex_align,
         wave_timing,
-    ) = wave_solver.solve_wave_with_cross_timed(
+    ) = wave_solver.solve_wave_with_flex_align_timed(
         &flex_inputs,
         &grid_inputs,
         &maximise_inputs,
@@ -286,6 +308,7 @@ fn main() {
         &align_inputs,
         &flex_lines_inputs,
         &flex_cross_inputs,
+        &flex_align_inputs,
     );
     for (index, (input, output)) in flex_inputs.iter().zip(wave_flex.iter()).enumerate() {
         if let Some(actual) = output {
@@ -367,6 +390,26 @@ fn main() {
             }
         }
     }
+    for (index, (input, output)) in flex_align_inputs.iter().zip(wave_flex_align.iter()).enumerate() {
+        if let Some(actual) = output {
+            let expected = solve_flex_align_stock(input);
+            assert_eq!(actual.lines.len(), expected.lines.len());
+            for (line_index, (a, e)) in actual.lines.iter().zip(expected.lines.iter()).enumerate() {
+                assert!(
+                    (a.offset_cross - e.offset_cross).abs() <= 0.1,
+                    "wave flex align {index}/{line_index} line offset"
+                );
+                for (ai, ei) in a.items.iter().zip(e.items.iter()) {
+                    assert!((ai.margin.left - ei.margin.left).abs() <= 0.1);
+                    assert!((ai.margin.right - ei.margin.right).abs() <= 0.1);
+                    assert!((ai.margin.top - ei.margin.top).abs() <= 0.1);
+                    assert!((ai.margin.bottom - ei.margin.bottom).abs() <= 0.1);
+                    assert!((ai.offset_main - ei.offset_main).abs() <= 0.1);
+                    assert!((ai.offset_cross - ei.offset_cross).abs() <= 0.1);
+                }
+            }
+        }
+    }
     black_box(wave_timing);
 
     let iterations = 5;
@@ -379,6 +422,7 @@ fn main() {
         &align_inputs,
         &flex_lines_inputs,
         &flex_cross_inputs,
+        &flex_align_inputs,
         iterations,
     );
 
@@ -386,7 +430,7 @@ fn main() {
     let mut best_wave_timing = None;
     for _ in 0..iterations {
         let start = Instant::now();
-        let (_, _, _, _, _, _, _, _, timing) = wave_solver.solve_wave_with_cross_timed(
+        let (_, _, _, _, _, _, _, _, _, timing) = wave_solver.solve_wave_with_flex_align_timed(
             &flex_inputs,
             &grid_inputs,
             &maximise_inputs,
@@ -395,6 +439,7 @@ fn main() {
             &align_inputs,
             &flex_lines_inputs,
             &flex_cross_inputs,
+            &flex_align_inputs,
         );
         let elapsed = start.elapsed();
         if elapsed < best_wave_wall {
@@ -406,6 +451,7 @@ fn main() {
     let flex_base_solver = GpuFlexBaseSolver::new().expect("flex base GPU device");
     let flex_lines_solver = GpuFlexLinesSolver::new().expect("flex lines GPU device");
     let flex_cross_solver = GpuFlexCrossSolver::new().expect("flex cross GPU device");
+    let flex_align_solver = GpuFlexAlignSolver::new().expect("flex align GPU device");
     let flex_solver = GpuFlexSolver::new().expect("flex GPU device");
     let grid_solver = GpuGridFrSolver::new().expect("grid GPU device");
     let maximise_solver = GpuGridMaximiseSolver::new().expect("maximize GPU device");
@@ -417,6 +463,8 @@ fn main() {
     let mut best_flex_lines_ns = f64::INFINITY;
     let mut best_flex_cross_wall = Duration::MAX;
     let mut best_flex_cross_ns = f64::INFINITY;
+    let mut best_flex_align_wall = Duration::MAX;
+    let mut best_flex_align_ns = f64::INFINITY;
     let mut best_flex_wall = Duration::MAX;
     let mut best_flex_ns = f64::INFINITY;
     let mut best_grid_wall = Duration::MAX;
@@ -448,6 +496,13 @@ fn main() {
         best_flex_cross_wall = best_flex_cross_wall.min(elapsed);
         if let Some(ns) = flex_cross_ns {
             best_flex_cross_ns = best_flex_cross_ns.min(ns);
+        }
+        let start = Instant::now();
+        let (_, flex_align_ns) = flex_align_solver.solve_batch_timed(&flex_align_inputs);
+        let elapsed = start.elapsed();
+        best_flex_align_wall = best_flex_align_wall.min(elapsed);
+        if let Some(ns) = flex_align_ns {
+            best_flex_align_ns = best_flex_align_ns.min(ns);
         }
         let start = Instant::now();
         let (_, flex_ns) = flex_solver.solve_batch_timed(&flex_inputs);
@@ -493,6 +548,7 @@ fn main() {
         + best_flex_base_wall
         + best_flex_lines_wall
         + best_flex_cross_wall
+        + best_flex_align_wall
         + best_align_wall;
     let wave_wall = best_wave_wall;
     let isolated_compute = best_flex_ns
@@ -502,12 +558,14 @@ fn main() {
         + best_flex_base_ns
         + best_flex_lines_ns
         + best_flex_cross_ns
+        + best_flex_align_ns
         + best_align_ns;
     let wave_compute = best_wave_timing
         .map(|timing| {
             timing.flex_base_ns.unwrap_or(0.0)
                 + timing.flex_lines_ns.unwrap_or(0.0)
                 + timing.flex_cross_ns.unwrap_or(0.0)
+                + timing.flex_align_ns.unwrap_or(0.0)
                 + timing.flex_ns.unwrap_or(0.0)
                 + timing.grid_maximise_ns.unwrap_or(0.0)
                 + timing.grid_ns.unwrap_or(0.0)
@@ -518,6 +576,7 @@ fn main() {
     let wave_flex_base_ns = best_wave_timing.and_then(|timing| timing.flex_base_ns).unwrap_or(f64::NAN);
     let wave_flex_lines_ns = best_wave_timing.and_then(|timing| timing.flex_lines_ns).unwrap_or(f64::NAN);
     let wave_flex_cross_ns = best_wave_timing.and_then(|timing| timing.flex_cross_ns).unwrap_or(f64::NAN);
+    let wave_flex_align_ns = best_wave_timing.and_then(|timing| timing.flex_align_ns).unwrap_or(f64::NAN);
     let wave_flex_ns = best_wave_timing.and_then(|timing| timing.flex_ns).unwrap_or(f64::NAN);
     let wave_maximise_ns = best_wave_timing.and_then(|timing| timing.grid_maximise_ns).unwrap_or(f64::NAN);
     let wave_grid_ns = best_wave_timing.and_then(|timing| timing.grid_ns).unwrap_or(f64::NAN);
@@ -527,11 +586,12 @@ fn main() {
     println!("prepared core comparison (best of {iterations}, single submission per run):");
     println!("  stock CPU total        {:>9.3} ms", stock_time.as_secs_f64() * 1e3);
     println!(
-        "  isolated GPU wall      {:>9.3} ms (flex base {:.3} ms, flex lines {:.3} ms, flex cross {:.3} ms, flex {:.3} ms, maximize {:.3} ms, grid {:.3} ms, stretch {:.3} ms, align {:.3} ms)",
+        "  isolated GPU wall      {:>9.3} ms (flex base {:.3} ms, flex lines {:.3} ms, flex cross {:.3} ms, flex align {:.3} ms, flex {:.3} ms, maximize {:.3} ms, grid {:.3} ms, stretch {:.3} ms, align {:.3} ms)",
         isolated_wall.as_secs_f64() * 1e3,
         best_flex_base_wall.as_secs_f64() * 1e3,
         best_flex_lines_wall.as_secs_f64() * 1e3,
         best_flex_cross_wall.as_secs_f64() * 1e3,
+        best_flex_align_wall.as_secs_f64() * 1e3,
         best_flex_wall.as_secs_f64() * 1e3,
         best_maximise_wall.as_secs_f64() * 1e3,
         best_grid_wall.as_secs_f64() * 1e3,
@@ -545,10 +605,11 @@ fn main() {
         isolated_wall.as_secs_f64() / wave_wall.as_secs_f64(),
     );
     println!(
-        "  mixed wave compute     flex base {:.1} us, flex lines {:.1} us, flex cross {:.1} us, flex {:.1} us, maximize {:.1} us, grid {:.1} us, stretch {:.1} us, align {:.1} us, total {:.1} us",
+        "  mixed wave compute     flex base {:.1} us, flex lines {:.1} us, flex cross {:.1} us, flex align {:.1} us, flex {:.1} us, maximize {:.1} us, grid {:.1} us, stretch {:.1} us, align {:.1} us, total {:.1} us",
         wave_flex_base_ns / 1e3,
         wave_flex_lines_ns / 1e3,
         wave_flex_cross_ns / 1e3,
+        wave_flex_align_ns / 1e3,
         wave_flex_ns / 1e3,
         wave_maximise_ns / 1e3,
         wave_grid_ns / 1e3,
@@ -557,10 +618,11 @@ fn main() {
         wave_compute / 1e3,
     );
     println!(
-        "  isolated compute       flex base {:.1} us, flex lines {:.1} us, flex cross {:.1} us, flex {:.1} us, maximize {:.1} us, grid {:.1} us, stretch {:.1} us, align {:.1} us, total {:.1} us ({:.2}x wave/isolated)",
+        "  isolated compute       flex base {:.1} us, flex lines {:.1} us, flex cross {:.1} us, flex align {:.1} us, flex {:.1} us, maximize {:.1} us, grid {:.1} us, stretch {:.1} us, align {:.1} us, total {:.1} us ({:.2}x wave/isolated)",
         best_flex_base_ns / 1e3,
         best_flex_lines_ns / 1e3,
         best_flex_cross_ns / 1e3,
+        best_flex_align_ns / 1e3,
         best_flex_ns / 1e3,
         best_maximise_ns / 1e3,
         best_grid_ns / 1e3,

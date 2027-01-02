@@ -482,7 +482,15 @@ fn repeated_empty<S: Stage>(criterion: &mut Criterion, id: &str, inputs: &[S::In
             inputs,
             S::prepare_stock,
             |_prepared| {
-                EMPTY_CLOCK_SINK.fetch_add(black_box(inputs.len()), Ordering::Relaxed);
+                // A short chain of atomic operations keeps the empty clock
+                // calibration above the platform timer resolution so Criterion
+                // never records a zero-time sample, while staying far below
+                // the 5% setup-overhead threshold.
+                let mut sink = black_box(inputs.len());
+                for _ in 0..8 {
+                    sink = EMPTY_CLOCK_SINK.fetch_add(sink, Ordering::Relaxed);
+                }
+                black_box(sink);
             },
         ));
     }

@@ -1,5 +1,5 @@
 diff --git a/src/compute/flexbox.rs b/src/compute/flexbox.rs
-index 805f55bc..c82750f9 100644
+index 805f55bc..d54b98dc 100644
 --- a/src/compute/flexbox.rs
 +++ b/src/compute/flexbox.rs
 @@ -387,6 +387,11 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
@@ -96,12 +96,51 @@ index 805f55bc..c82750f9 100644
  
      // 9. Handle 'align-content: stretch'.
      debug_log!("handle_align_content_stretch");
-@@ -3582,6 +3633,15 @@ mod balance {
+@@ -492,13 +543,22 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
+     // 9.5. Main-Axis Alignment
+ 
+     // 12. Distribute any remaining free space.
++    #[cfg(feature = "research-flex-align")]
++    research_align::capture_before_alignment(&constants, &flex_lines);
+     debug_log!("distribute_remaining_free_space");
++    #[cfg(feature = "research-flex-align")]
++    if !research_align::try_solve_main_and_cross_alignment(&mut flex_lines, &constants) {
++        distribute_remaining_free_space(&mut flex_lines, &constants);
++        resolve_cross_axis_auto_margins(&mut flex_lines, &constants);
++    }
++    #[cfg(not(feature = "research-flex-align"))]
+     distribute_remaining_free_space(&mut flex_lines, &constants);
+ 
+     // 9.6. Cross-Axis Alignment
+ 
+     // 13. Resolve cross-axis auto margins (also includes 14).
+     debug_log!("resolve_cross_axis_auto_margins");
++    #[cfg(not(feature = "research-flex-align"))]
+     resolve_cross_axis_auto_margins(&mut flex_lines, &constants);
+ 
+     // 15. Determine the flex container’s used cross size.
+@@ -513,6 +573,13 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
+ 
+     // 16. Align all flex lines per align-content.
+     debug_log!("align_flex_lines_per_align_content");
++    #[cfg(feature = "research-flex-align")]
++    research_align::finish_capture_before_align_content(&constants, total_line_cross_size);
++    #[cfg(feature = "research-flex-align")]
++    if !research_align::try_solve_align_content(&mut flex_lines, &constants, total_line_cross_size) {
++        align_flex_lines_per_align_content(&mut flex_lines, &constants, total_line_cross_size);
++    }
++    #[cfg(not(feature = "research-flex-align"))]
+     align_flex_lines_per_align_content(&mut flex_lines, &constants, total_line_cross_size);
+ 
+     // Do a final layout pass and gather the resulting layouts
+@@ -3582,6 +3649,17 @@ mod balance {
      }
  }
  
 +#[cfg(feature = "research-flex-onepass")]
 +pub mod research;
++#[cfg(feature = "research-flex-align")]
++pub mod research_align;
 +#[cfg(feature = "research-flex-base")]
 +pub mod research_base;
 +#[cfg(feature = "research-flex-cross")]
@@ -307,10 +346,10 @@ index e3cd8b66..a629740e 100644
      }
  }
 diff --git a/src/compute/mod.rs b/src/compute/mod.rs
-index 7c15abff..622dc84b 100644
+index 7c15abff..a16d4b93 100644
 --- a/src/compute/mod.rs
 +++ b/src/compute/mod.rs
-@@ -46,6 +46,78 @@ pub use self::block::{BlockContext, BlockFormattingContext, compute_block_align_
+@@ -46,6 +46,86 @@ pub use self::block::{BlockContext, BlockFormattingContext, compute_block_align_
  #[cfg(feature = "flexbox")]
  pub use self::flexbox::compute_flexbox_layout;
  
@@ -331,6 +370,12 @@ index 7c15abff..622dc84b 100644
 +
 +#[cfg(feature = "research-flex-lines-gpu")]
 +pub mod flex_lines_research_gpu;
++
++#[cfg(feature = "research-flex-align")]
++pub use self::flexbox::research_align as flex_align_research;
++
++#[cfg(feature = "research-flex-align-gpu")]
++pub mod flex_align_research_gpu;
 +
 +#[cfg(feature = "research-flex-cross")]
 +pub use self::flexbox::research_cross as flex_cross_research;
@@ -367,6 +412,7 @@ index 7c15abff..622dc84b 100644
 +    feature = "research-flex-base-gpu",
 +    feature = "research-flex-lines-gpu",
 +    feature = "research-flex-cross-gpu",
++    feature = "research-flex-align-gpu",
 +    feature = "research-grid-fr-gpu",
 +    feature = "research-grid-maximise-gpu",
 +    feature = "research-grid-stretch-gpu",
@@ -379,6 +425,7 @@ index 7c15abff..622dc84b 100644
 +    feature = "research-flex-base-gpu",
 +    feature = "research-flex-lines-gpu",
 +    feature = "research-flex-cross-gpu",
++    feature = "research-flex-align-gpu",
 +    feature = "research-grid-fr-gpu",
 +    feature = "research-grid-maximise-gpu",
 +    feature = "research-grid-stretch-gpu",

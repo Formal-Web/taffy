@@ -1,4 +1,5 @@
 #![cfg(all(
+    feature = "research-flex-align-gpu",
     feature = "research-flex-base-gpu",
     feature = "research-flex-cross-gpu",
     feature = "research-flex-lines-gpu",
@@ -9,6 +10,10 @@
     feature = "research-grid-stretch-gpu"
 ))]
 
+use taffy::compute::flex_align_research::{
+    solve_container_stock as solve_flex_align_stock, start_capture as start_flex_align_capture,
+    stop_capture as stop_flex_align_capture,
+};
 use taffy::compute::flex_base_research::{
     solve_container_stock as solve_flex_base_stock, start_capture as start_flex_base_capture,
     stop_capture as stop_flex_base_capture,
@@ -59,6 +64,7 @@ fn mixed_wave_matches_stock_on_captured_flex_and_grid_inputs() {
     };
 
     start_flex_base_capture();
+    start_flex_align_capture();
     start_flex_cross_capture();
     start_flex_lines_capture();
     start_align_capture();
@@ -113,6 +119,7 @@ fn mixed_wave_matches_stock_on_captured_flex_and_grid_inputs() {
     }
     let flex_base_inputs = stop_flex_base_capture();
     let flex_cross_inputs = stop_flex_cross_capture();
+    let flex_align_inputs = stop_flex_align_capture();
     let flex_lines_inputs = stop_flex_lines_capture();
     let align_inputs = stop_align_capture();
     let flex_inputs = stop_flex_capture();
@@ -121,6 +128,7 @@ fn mixed_wave_matches_stock_on_captured_flex_and_grid_inputs() {
     let stretch_inputs = stop_stretch_capture();
     assert!(!flex_base_inputs.is_empty(), "captured workload should include flex base containers");
     assert!(!flex_cross_inputs.is_empty(), "captured workload should include flex cross containers");
+    assert!(!flex_align_inputs.is_empty(), "captured workload should include flex alignment containers");
     assert!(!flex_lines_inputs.is_empty(), "captured workload should include flex line containers");
     assert!(!align_inputs.is_empty(), "captured workload should include track-alignment axes");
     assert!(!flex_inputs.is_empty(), "captured workload should include flex lines");
@@ -137,8 +145,9 @@ fn mixed_wave_matches_stock_on_captured_flex_and_grid_inputs() {
         align_outputs,
         flex_lines_outputs,
         flex_cross_outputs,
+        flex_align_outputs,
         timing,
-    ) = solver.solve_wave_with_cross_timed(
+    ) = solver.solve_wave_with_flex_align_timed(
         &flex_inputs,
         &grid_inputs,
         &maximise_inputs,
@@ -147,11 +156,13 @@ fn mixed_wave_matches_stock_on_captured_flex_and_grid_inputs() {
         &align_inputs,
         &flex_lines_inputs,
         &flex_cross_inputs,
+        &flex_align_inputs,
     );
     assert_eq!(align_outputs.len(), align_inputs.len());
     assert_eq!(flex_base_outputs.len(), flex_base_inputs.len());
     assert_eq!(flex_lines_outputs.len(), flex_lines_inputs.len());
     assert_eq!(flex_cross_outputs.len(), flex_cross_inputs.len());
+    assert_eq!(flex_align_outputs.len(), flex_align_inputs.len());
     assert_eq!(flex_outputs.len(), flex_inputs.len());
     assert_eq!(grid_outputs.len(), grid_inputs.len());
     assert_eq!(maximise_outputs.len(), maximise_inputs.len());
@@ -243,9 +254,30 @@ fn mixed_wave_matches_stock_on_captured_flex_and_grid_inputs() {
             }
         }
     }
+    for (index, (input, output)) in flex_align_inputs.iter().zip(flex_align_outputs.iter()).enumerate() {
+        if let Some(actual) = output {
+            let expected = solve_flex_align_stock(input);
+            assert_eq!(actual.lines.len(), expected.lines.len(), "wave flex align container {index} line count");
+            for (line_index, (a, e)) in actual.lines.iter().zip(expected.lines.iter()).enumerate() {
+                assert!(
+                    (a.offset_cross - e.offset_cross).abs() <= 0.1,
+                    "wave flex align {index}/{line_index} line offset"
+                );
+                for (ai, ei) in a.items.iter().zip(e.items.iter()) {
+                    assert!((ai.margin.left - ei.margin.left).abs() <= 0.1);
+                    assert!((ai.margin.right - ei.margin.right).abs() <= 0.1);
+                    assert!((ai.margin.top - ei.margin.top).abs() <= 0.1);
+                    assert!((ai.margin.bottom - ei.margin.bottom).abs() <= 0.1);
+                    assert!((ai.offset_main - ei.offset_main).abs() <= 0.1);
+                    assert!((ai.offset_cross - ei.offset_cross).abs() <= 0.1);
+                }
+            }
+        }
+    }
     if let Some(timing) = timing {
         assert!(timing.flex_lines_ns.unwrap_or(0.0) >= 0.0);
         assert!(timing.flex_cross_ns.unwrap_or(0.0) >= 0.0);
+        assert!(timing.flex_align_ns.unwrap_or(0.0) >= 0.0);
         assert!(timing.grid_align_ns.unwrap_or(0.0) >= 0.0);
         assert!(timing.flex_base_ns.unwrap_or(0.0) >= 0.0);
         assert!(timing.flex_ns.unwrap_or(0.0) >= 0.0);

@@ -157,6 +157,28 @@ pub mod flex_lines {
     }
 }
 
+#[cfg(feature = "research-flex-align")]
+pub mod flex_align {
+    use super::StockAdapter;
+    use taffy::compute::flex_align_research::{FlexAlignContainerInput, FlexAlignOutput, PreparedFlexAlignBatch};
+
+    pub struct Stock;
+    impl StockAdapter for Stock {
+        type Input = FlexAlignContainerInput;
+        type Output = FlexAlignOutput;
+        type Prepared = PreparedFlexAlignBatch;
+        fn prepare(inputs: &[Self::Input]) -> Self::Prepared {
+            PreparedFlexAlignBatch::new(inputs)
+        }
+        fn run(prepared: &mut Self::Prepared) {
+            prepared.solve_stock();
+        }
+        fn collect(prepared: &Self::Prepared) -> Vec<Self::Output> {
+            prepared.outputs()
+        }
+    }
+}
+
 #[cfg(feature = "research-flex-cross")]
 pub mod flex_cross {
     use super::StockAdapter;

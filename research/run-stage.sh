@@ -7,7 +7,7 @@
 #   5. Criterion benchmark and result file (unless --check-only is passed)
 #
 # Usage: research/run-stage.sh <stage> [--gpu] [--check-only]
-# Stages: grid-maximise grid-fr grid-stretch grid-align flex flex-base flex-lines flex-cross
+# Stages: grid-maximise grid-fr grid-stretch grid-align flex flex-base flex-lines flex-cross flex-align
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -40,6 +40,7 @@ case "$stage" in
     flex-base) feature="research-flex-base"; gpu_feature="research-flex-base-gpu" ;;
     flex-lines) feature="research-flex-lines"; gpu_feature="research-flex-lines-gpu" ;;
     flex-cross) feature="research-flex-cross"; gpu_feature="research-flex-cross-gpu" ;;
+    flex-align) feature="research-flex-align"; gpu_feature="research-flex-align-gpu" ;;
     *)
         echo "unknown stage: $stage" >&2
         exit 2

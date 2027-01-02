@@ -543,13 +543,22 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
     // 9.5. Main-Axis Alignment
 
     // 12. Distribute any remaining free space.
+    #[cfg(feature = "research-flex-align")]
+    research_align::capture_before_alignment(&constants, &flex_lines);
     debug_log!("distribute_remaining_free_space");
+    #[cfg(feature = "research-flex-align")]
+    if !research_align::try_solve_main_and_cross_alignment(&mut flex_lines, &constants) {
+        distribute_remaining_free_space(&mut flex_lines, &constants);
+        resolve_cross_axis_auto_margins(&mut flex_lines, &constants);
+    }
+    #[cfg(not(feature = "research-flex-align"))]
     distribute_remaining_free_space(&mut flex_lines, &constants);
 
     // 9.6. Cross-Axis Alignment
 
     // 13. Resolve cross-axis auto margins (also includes 14).
     debug_log!("resolve_cross_axis_auto_margins");
+    #[cfg(not(feature = "research-flex-align"))]
     resolve_cross_axis_auto_margins(&mut flex_lines, &constants);
 
     // 15. Determine the flex container’s used cross size.
@@ -564,6 +573,13 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
 
     // 16. Align all flex lines per align-content.
     debug_log!("align_flex_lines_per_align_content");
+    #[cfg(feature = "research-flex-align")]
+    research_align::finish_capture_before_align_content(&constants, total_line_cross_size);
+    #[cfg(feature = "research-flex-align")]
+    if !research_align::try_solve_align_content(&mut flex_lines, &constants, total_line_cross_size) {
+        align_flex_lines_per_align_content(&mut flex_lines, &constants, total_line_cross_size);
+    }
+    #[cfg(not(feature = "research-flex-align"))]
     align_flex_lines_per_align_content(&mut flex_lines, &constants, total_line_cross_size);
 
     // Do a final layout pass and gather the resulting layouts
@@ -3635,6 +3651,8 @@ mod balance {
 
 #[cfg(feature = "research-flex-onepass")]
 pub mod research;
+#[cfg(feature = "research-flex-align")]
+pub mod research_align;
 #[cfg(feature = "research-flex-base")]
 pub mod research_base;
 #[cfg(feature = "research-flex-cross")]

@@ -48,10 +48,12 @@ fn main() {
         "flex-lines" => stage!(stock_adapters::flex_lines::Stock, candidate_adapters::flex_lines::Adapter),
         #[cfg(feature = "research-flex-cross")]
         "flex-cross" => stage!(stock_adapters::flex_cross::Stock, candidate_adapters::flex_cross::Adapter),
+        #[cfg(feature = "research-flex-align")]
+        "flex-align" => stage!(stock_adapters::flex_align::Stock, candidate_adapters::flex_align::Adapter),
         _ => {
             eprintln!("unknown or disabled stage: {stage}");
             eprintln!(
-                "stages: grid-maximise, grid-fr, grid-stretch, grid-align, flex, flex-base, flex-lines, flex-cross"
+                "stages: grid-maximise, grid-fr, grid-stretch, grid-align, flex, flex-base, flex-lines, flex-cross, flex-align"
             );
             std::process::exit(2);
         }

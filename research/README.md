@@ -465,6 +465,10 @@ instead of deleting a candidate class from the matrix.
   (`determine_hypothetical_cross_size`, `calculate_children_base_lines`,
   `calculate_cross_size`).
 - [x] **FLEX-04** — flexible-length resolution (`resolve_flexible_lengths`).
+- [x] **FLEX-05** — main-axis free-space distribution, auto margins and
+  cross-axis alignment (`distribute_remaining_free_space`,
+  `resolve_cross_axis_auto_margins`, `align_flex_items_along_cross_axis`,
+  `align_flex_lines_per_align_content`).
 - [x] **GRID-01** — maximize tracks (`maximise_tracks`).
 - [x] **GRID-02** — definite-space flexible-track expansion
   (`expand_flexible_tracks`, `find_size_of_fr`).
@@ -473,11 +477,7 @@ instead of deleting a candidate class from the matrix.
 
 ### Work queue
 
-- [ ] **FLEX-05 — NEXT** — cross-axis free-space distribution, auto margins
-  and cross-axis alignment (`distribute_remaining_free_space`,
-  `resolve_cross_axis_auto_margins`, `align_flex_items_along_cross_axis`,
-  `align_flex_lines_per_align_content`).
-- [ ] **FLEX-06** — line stretch and used cross-size resolution
+- [ ] **FLEX-06 — NEXT** — line stretch and used cross-size resolution
   (`handle_align_content_stretch`, `determine_used_cross_size`).
 - [ ] **FLEX-07** — balanced line collection
   (`collect_balanced_flex_lines`).
@@ -622,6 +622,22 @@ must pass; `MC_FlexCrossNoItemsBarrier`,
 `MC_FlexCrossNoBaselineReduceBarrier`, `MC_FlexCrossNoCrossReduceBarrier` and
 `MC_FlexCrossNoPublishBarrier` must report `SameAsReference` violations.
 
+### Flexbox main/cross alignment (`research/flex-align`)
+
+`FlexAlign.tla` is the reference for CSS Flexbox 1 §9.5/§9.6 prepared alignment
+stages: main-axis free-space distribution with auto margins and
+`justify-content`, cross-axis auto margins and item `align-self`, and line
+`align-content`. `FlexAlignSequential.tla` models the per-line accumulate /
+publish / update phases, `FlexAlignParallel.tla` models independent containers,
+and `FlexAlignWorkgroup.tla` models the GPU workgroup per-line partials,
+reduction, scalar publication and item updates with three barrier switches.
+`research/flex-align/README.md` describes the candidate implementations,
+supported domain, correctness checks and benchmark harness.
+
+Run all checks with `research/flex-align/verify.sh`. All four positive models
+must pass; `MC_FlexAlignNoPartialsBarrier`, `MC_FlexAlignNoReduceBarrier` and
+`MC_FlexAlignNoPublishBarrier` must report `SameAsReference` violations.
+
 ### CSS Grid track alignment (`research/grid-align`)
 
 `GridAlign.tla` is the reference for per-track offset distribution from the
@@ -675,11 +691,11 @@ example `research/grid-fr/verify.sh MC_GridFrSweep`.
 
 `src/compute/research_wave_gpu.rs` and `research/wave/bench.rs` run captured
 flex base-size containers, flex line-collection containers, flex cross-size
-containers, flex flexible-length lines, grid maximize-tracks axes, grid
-flexible-track axes, grid stretch-auto-tracks axes and grid track-alignment
-axes through one shared storage-buffer arena in a single command submission,
-in dependency order flex base, flex lines, flex cross, flex flexible-length,
-grid maximize, grid flexible-track, grid stretch and grid align, with one
-staging readback. `tests/research_wave.rs` checks each wave's stage outputs
-against stock. See `research/wave/README.md` for measured transfer/wall
-overlap and limits.
+containers, flex alignment containers, flex flexible-length lines, grid
+maximize-tracks axes, grid flexible-track axes, grid stretch-auto-tracks axes
+and grid track-alignment axes through one shared storage-buffer arena in a
+single command submission, in dependency order flex base, flex lines, flex
+cross, flex flexible-length, flex align, grid maximize, grid flexible-track,
+grid stretch and grid align, with one staging readback. `tests/research_wave.rs`
+checks each wave's stage outputs against stock. See `research/wave/README.md`
+for measured transfer/wall overlap and limits.

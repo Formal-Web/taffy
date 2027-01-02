@@ -23,6 +23,7 @@ impl Rng {
     }
 }
 
+#[allow(dead_code)]
 pub fn distort_f32_values(values: &mut [f32]) {
     if let Some(first) = values.first_mut() {
         *first += 10.0;
@@ -1136,6 +1137,182 @@ pub mod flex_lines {
                 Ok(Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs))))
             }
             #[cfg(not(feature = "research-flex-lines-gpu"))]
+            {
+                Ok(None)
+            }
+        }
+    }
+}
+
+#[cfg(feature = "research-flex-align")]
+pub mod flex_align {
+    use super::Rng;
+    use crate::driver::CandidateAdapter;
+    use taffy::compute::flex_align_research::{
+        FlexAlignContainerInput, FlexAlignItemInput, FlexAlignLineInput, FlexAlignOutput, PreparedFlexAlignBatch,
+        research_supported,
+    };
+    use taffy::geometry::{Rect, Size};
+    use taffy::style::{
+        AlignContent, AlignContentKeyword, AlignItems, AlignItemsKeyword, AlignmentSafety, Direction, FlexDirection,
+    };
+
+    fn keyword(kind: AlignContentKeyword, safe: bool) -> AlignContent {
+        AlignContent { keyword: kind, safety: if safe { AlignmentSafety::Safe } else { AlignmentSafety::Default } }
+    }
+
+    fn self_align(kind: AlignItemsKeyword, safe: bool) -> AlignItems {
+        AlignItems { keyword: kind, safety: if safe { AlignmentSafety::Safe } else { AlignmentSafety::Default } }
+    }
+
+    pub struct Adapter;
+    pub struct Prepared {
+        batch: PreparedFlexAlignBatch,
+        supported: Vec<bool>,
+    }
+    impl CandidateAdapter for Adapter {
+        type Input = FlexAlignContainerInput;
+        type Output = FlexAlignOutput;
+        const NAME: &'static str = "flex-align";
+        const MODEL_BOUNDS: &'static str =
+            "prepared main/cross alignment; resolved keywords, finite lengths, non-empty lines/items";
+        const GPU_REQUIRED: bool = cfg!(feature = "research-flex-align-gpu");
+        fn generate(size: usize, seed: u64) -> Self::Input {
+            let mut rng = Rng(seed.wrapping_mul(0x9ddf_ea1b_2f3c_4d5e) ^ 13);
+            let dir = if seed % 3 == 0 { FlexDirection::Column } else { FlexDirection::Row };
+            let items = (0..size.max(1))
+                .map(|index| FlexAlignItemInput {
+                    outer_target_size: Size { width: rng.range(20.0, 120.0), height: rng.range(20.0, 120.0) },
+                    margin: Rect {
+                        left: rng.range(0.0, 6.0),
+                        right: rng.range(0.0, 6.0),
+                        top: rng.range(0.0, 6.0),
+                        bottom: rng.range(0.0, 6.0),
+                    },
+                    margin_is_auto: Rect {
+                        left: index == 0 && rng.below(3) == 0,
+                        right: index + 1 == size && rng.below(3) == 0,
+                        top: index == 0 && rng.below(4) == 0,
+                        bottom: index + 1 == size && rng.below(4) == 0,
+                    },
+                    offset_main: 0.0,
+                    offset_cross: 0.0,
+                    baseline: rng.range(0.0, 80.0),
+                    align_self: self_align(
+                        if index % 4 == 0 { AlignItemsKeyword::Baseline } else { AlignItemsKeyword::Center },
+                        rng.below(5) == 0,
+                    ),
+                })
+                .collect::<Vec<_>>();
+            FlexAlignContainerInput {
+                dir,
+                layout_direction: Direction::Ltr,
+                is_wrap_reverse: seed % 4 == 0,
+                is_wrap: true,
+                gap_main: rng.range(0.0, 8.0),
+                gap_cross: rng.range(0.0, 8.0),
+                inner_container_size: Size { width: rng.range(200.0, 400.0), height: rng.range(100.0, 250.0) },
+                justify_content: keyword(AlignContentKeyword::SpaceBetween, false),
+                align_content: keyword(AlignContentKeyword::SpaceAround, false),
+                total_line_cross_size: rng.range(60.0, 160.0),
+                lines: vec![FlexAlignLineInput { cross_size: rng.range(60.0, 140.0), items }],
+            }
+        }
+        type Prepared = Prepared;
+        fn prepare(inputs: &[Self::Input]) -> Self::Prepared {
+            let supported = inputs.iter().map(research_supported).collect();
+            Prepared { batch: PreparedFlexAlignBatch::new(inputs), supported }
+        }
+        fn run(prepared: &mut Self::Prepared) {
+            prepared.batch.solve_research();
+        }
+        fn reset(prepared: &mut Self::Prepared) {
+            prepared.batch.reset();
+        }
+        fn collect(prepared: &Self::Prepared) -> Vec<Option<Self::Output>> {
+            prepared
+                .batch
+                .outputs()
+                .into_iter()
+                .zip(prepared.supported.iter())
+                .map(|(output, &supported)| if supported { Some(output) } else { None })
+                .collect()
+        }
+        fn collect_dispatch(prepared: &Self::Prepared) -> Vec<Self::Output> {
+            prepared.batch.outputs()
+        }
+        fn input_size(input: &Self::Input) -> usize {
+            input.lines.iter().map(|line| line.items.len()).sum()
+        }
+        fn supported(input: &Self::Input) -> bool {
+            research_supported(input)
+        }
+        fn measure(output: &Self::Output) -> Vec<f64> {
+            output
+                .lines
+                .iter()
+                .flat_map(|line| {
+                    let mut values = vec![line.offset_cross as f64];
+                    for item in &line.items {
+                        values.extend([
+                            item.margin.left as f64,
+                            item.margin.right as f64,
+                            item.margin.top as f64,
+                            item.margin.bottom as f64,
+                            item.offset_main as f64,
+                            item.offset_cross as f64,
+                        ]);
+                    }
+                    values
+                })
+                .collect()
+        }
+        fn distort(output: &mut Self::Output) {
+            if let Some(item) = output.lines.first_mut().and_then(|line| line.items.first_mut()) {
+                item.offset_main += 10.0;
+            }
+        }
+
+        fn model_inputs() -> Vec<Self::Input> {
+            let mut inputs = Vec::new();
+            for seed in 0..16 {
+                let mut input = Self::generate(2, seed);
+                if seed % 2 == 0 {
+                    input.lines[0].items[0].margin_is_auto.left = true;
+                }
+                if seed % 3 == 0 {
+                    input.lines[0].cross_size = 44.0;
+                }
+                inputs.push(input);
+            }
+            inputs
+        }
+        fn captured_inputs() -> Vec<Self::Input> {
+            taffy::compute::flex_align_research::start_capture();
+            crate::fixtures::layout_fixtures(&["flex", "blockflex", "gridflex"], 24, || {});
+            taffy::compute::flex_align_research::stop_capture()
+        }
+        fn unsupported_inputs() -> Vec<Self::Input> {
+            let mut empty = Self::generate(2, 1);
+            empty.lines.clear();
+            let mut nan = Self::generate(2, 2);
+            nan.lines[0].items[0].outer_target_size.width = f32::NAN;
+            vec![empty, nan]
+        }
+
+        fn reset_candidate_calls() {
+            taffy::compute::flex_align_research::reset_candidate_calls();
+        }
+        fn candidate_calls() -> usize {
+            taffy::compute::flex_align_research::candidate_calls()
+        }
+        fn gpu_solver() -> crate::driver::GpuSolverResult<Self::Input, Self::Output> {
+            #[cfg(feature = "research-flex-align-gpu")]
+            {
+                let solver = taffy::compute::flex_align_research_gpu::GpuFlexAlignSolver::new()?;
+                Ok(Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs))))
+            }
+            #[cfg(not(feature = "research-flex-align-gpu"))]
             {
                 Ok(None)
             }

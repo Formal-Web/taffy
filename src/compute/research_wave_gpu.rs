@@ -9,6 +9,11 @@
 //! and submission costs are shared.
 #![allow(clippy::missing_docs_in_private_items, clippy::too_many_arguments, clippy::type_complexity)]
 
+use crate::compute::flex_align_research::{
+    FlexAlignContainerInput, FlexAlignItemOutput, FlexAlignLineOutput, FlexAlignOutput,
+    gpu_fields as flex_align_gpu_fields,
+};
+use crate::compute::flex_align_research_gpu::{FlexAlignPipelines, create_flex_align_pipelines};
 use crate::compute::flex_base_research::{
     FlexBaseContainerInput, FlexBaseItemOutput, fast_path_fields, research_supported as flex_base_supported,
 };
@@ -51,6 +56,11 @@ const FLEX_CROSS_PARALLEL_MIN_ITEMS: usize = 96;
 const FLEX_CROSS_PARALLEL_MAX_ITEMS: usize = 256;
 const FLEX_CROSS_LINE_STRIDE: usize = 14;
 const FLEX_CROSS_ITEM_OUT_STRIDE: usize = 3;
+const FLEX_ALIGN_WORKGROUP_SIZE: u32 = 64;
+const FLEX_ALIGN_PARALLEL_MIN_ITEMS: usize = 64;
+const FLEX_ALIGN_PARALLEL_MAX_ITEMS: usize = 256;
+const FLEX_ALIGN_LINE_STRIDE: usize = 20;
+const FLEX_ALIGN_ITEM_OUT_STRIDE: usize = 6;
 const GRID_PARALLEL_MIN_TRACKS: usize = 128;
 const GRID_MAXIMISE_PARALLEL_MIN_TRACKS: usize = 96;
 const GRID_STRETCH_PARALLEL_MIN_TRACKS: usize = 96;
@@ -66,6 +76,8 @@ pub struct MixedWaveTiming {
     pub flex_lines_ns: Option<f64>,
     /// Flex cross-size wave compute time.
     pub flex_cross_ns: Option<f64>,
+    /// Flex main-axis/cross-axis alignment wave compute time.
+    pub flex_align_ns: Option<f64>,
     /// Flex flexible-length wave compute time.
     pub flex_ns: Option<f64>,
     /// Grid maximize-tracks wave compute time.
@@ -84,6 +96,7 @@ pub struct MixedWaveSolver {
     flex_base: FlexBasePipelines,
     flex_lines: FlexLinesPipelines,
     flex_cross: FlexCrossPipelines,
+    flex_align: FlexAlignPipelines,
     flex: FlexPipelines,
     grid: GridFrPipelines,
     grid_maximise: GridMaximisePipelines,
@@ -120,16 +133,28 @@ impl ArenaBuilder {
 impl MixedWaveSolver {
     /// Create a headless wgpu device and every subject pipeline set.
     pub fn new() -> Result<Self, String> {
-        let lab = GpuLab::new_with_timestamp_count("mixed_wave_gpu", 16)?;
+        let lab = GpuLab::new_with_timestamp_count("mixed_wave_gpu", 18)?;
         let flex_base = create_flex_base_pipelines(&lab.device);
         let flex_lines = create_flex_lines_pipelines(&lab.device);
         let flex_cross = create_flex_cross_pipelines(&lab.device);
+        let flex_align = create_flex_align_pipelines(&lab.device);
         let flex = create_flex_pipelines(&lab.device);
         let grid = create_grid_fr_pipelines(&lab.device);
         let grid_maximise = create_grid_maximise_pipelines(&lab.device);
         let grid_stretch = create_grid_stretch_pipelines(&lab.device);
         let grid_align = create_grid_align_pipelines(&lab.device);
-        Ok(Self { lab, flex_base, flex_lines, flex_cross, flex, grid, grid_maximise, grid_stretch, grid_align })
+        Ok(Self {
+            lab,
+            flex_base,
+            flex_lines,
+            flex_cross,
+            flex_align,
+            flex,
+            grid,
+            grid_maximise,
+            grid_stretch,
+            grid_align,
+        })
     }
 
     /// Solve captured flex lines and grid axes in one submission without timing.
@@ -460,10 +485,12 @@ impl MixedWaveSolver {
             flex_lines_outputs,
             flex_cross_outputs,
             _,
+            _,
         ) = self.solve_wave_impl_full(
             flex_base_inputs,
             flex_lines_inputs,
             flex_cross_inputs,
+            &[],
             flex_inputs,
             grid_inputs,
             maximise_inputs,
@@ -506,10 +533,132 @@ impl MixedWaveSolver {
         Vec<Option<FlexCrossOutput>>,
         Option<MixedWaveTiming>,
     ) {
+        let (
+            flex_outputs,
+            grid_outputs,
+            maximise_outputs,
+            stretch_outputs,
+            flex_base_outputs,
+            align_outputs,
+            flex_lines_outputs,
+            flex_cross_outputs,
+            _,
+            timing,
+        ) = self.solve_wave_impl_full(
+            flex_base_inputs,
+            flex_lines_inputs,
+            flex_cross_inputs,
+            &[],
+            flex_inputs,
+            grid_inputs,
+            maximise_inputs,
+            stretch_inputs,
+            align_inputs,
+            true,
+        );
+        (
+            flex_outputs,
+            grid_outputs,
+            maximise_outputs,
+            stretch_outputs,
+            flex_base_outputs,
+            align_outputs,
+            flex_lines_outputs,
+            flex_cross_outputs,
+            timing,
+        )
+    }
+
+    /// Solve all nine stages in one ordered submission without timing.
+    #[allow(clippy::type_complexity)]
+    pub fn solve_wave_with_flex_align(
+        &self,
+        flex_inputs: &[FlexLineInput],
+        grid_inputs: &[GridFrAxisInput],
+        maximise_inputs: &[GridMaximiseAxisInput],
+        stretch_inputs: &[GridStretchAxisInput],
+        flex_base_inputs: &[FlexBaseContainerInput],
+        align_inputs: &[GridAlignAxisInput],
+        flex_lines_inputs: &[FlexLinesContainerInput],
+        flex_cross_inputs: &[FlexCrossContainerInput],
+        flex_align_inputs: &[FlexAlignContainerInput],
+    ) -> (
+        Vec<Option<Vec<FlexItemOutput>>>,
+        Vec<Option<Vec<f32>>>,
+        Vec<Option<Vec<f32>>>,
+        Vec<Option<Vec<f32>>>,
+        Vec<Option<Vec<FlexBaseItemOutput>>>,
+        Vec<Option<Vec<f32>>>,
+        Vec<Option<FlexLinesOutput>>,
+        Vec<Option<FlexCrossOutput>>,
+        Vec<Option<FlexAlignOutput>>,
+    ) {
+        let (
+            flex_outputs,
+            grid_outputs,
+            maximise_outputs,
+            stretch_outputs,
+            flex_base_outputs,
+            align_outputs,
+            flex_lines_outputs,
+            flex_cross_outputs,
+            flex_align_outputs,
+            _,
+        ) = self.solve_wave_impl_full(
+            flex_base_inputs,
+            flex_lines_inputs,
+            flex_cross_inputs,
+            flex_align_inputs,
+            flex_inputs,
+            grid_inputs,
+            maximise_inputs,
+            stretch_inputs,
+            align_inputs,
+            false,
+        );
+        (
+            flex_outputs,
+            grid_outputs,
+            maximise_outputs,
+            stretch_outputs,
+            flex_base_outputs,
+            align_outputs,
+            flex_lines_outputs,
+            flex_cross_outputs,
+            flex_align_outputs,
+        )
+    }
+
+    /// Solve all nine stages in one submission and report per-wave compute times.
+    #[allow(clippy::type_complexity)]
+    pub fn solve_wave_with_flex_align_timed(
+        &self,
+        flex_inputs: &[FlexLineInput],
+        grid_inputs: &[GridFrAxisInput],
+        maximise_inputs: &[GridMaximiseAxisInput],
+        stretch_inputs: &[GridStretchAxisInput],
+        flex_base_inputs: &[FlexBaseContainerInput],
+        align_inputs: &[GridAlignAxisInput],
+        flex_lines_inputs: &[FlexLinesContainerInput],
+        flex_cross_inputs: &[FlexCrossContainerInput],
+        flex_align_inputs: &[FlexAlignContainerInput],
+    ) -> (
+        Vec<Option<Vec<FlexItemOutput>>>,
+        Vec<Option<Vec<f32>>>,
+        Vec<Option<Vec<f32>>>,
+        Vec<Option<Vec<f32>>>,
+        Vec<Option<Vec<FlexBaseItemOutput>>>,
+        Vec<Option<Vec<f32>>>,
+        Vec<Option<FlexLinesOutput>>,
+        Vec<Option<FlexCrossOutput>>,
+        Vec<Option<FlexAlignOutput>>,
+        Option<MixedWaveTiming>,
+    ) {
         self.solve_wave_impl_full(
             flex_base_inputs,
             flex_lines_inputs,
             flex_cross_inputs,
+            flex_align_inputs,
             flex_inputs,
             grid_inputs,
             maximise_inputs,
@@ -549,10 +698,12 @@ impl MixedWaveSolver {
             align_outputs,
             flex_lines_outputs,
             _,
+            _,
             timing,
         ) = self.solve_wave_impl_full(
             flex_base_inputs,
             flex_lines_inputs,
+            &[],
             &[],
             flex_inputs,
             grid_inputs,
@@ -579,6 +730,7 @@ impl MixedWaveSolver {
         flex_base_inputs: &[FlexBaseContainerInput],
         flex_lines_inputs: &[FlexLinesContainerInput],
         flex_cross_inputs: &[FlexCrossContainerInput],
+        flex_align_inputs: &[FlexAlignContainerInput],
         flex_inputs: &[FlexLineInput],
         grid_inputs: &[GridFrAxisInput],
         maximise_inputs: &[GridMaximiseAxisInput],
@@ -594,6 +746,7 @@ impl MixedWaveSolver {
         Vec<Option<Vec<f32>>>,
         Vec<Option<FlexLinesOutput>>,
         Vec<Option<FlexCrossOutput>>,
+        Vec<Option<FlexAlignOutput>>,
         Option<MixedWaveTiming>,
     ) {
         let mut flex_results: Vec<Option<Vec<FlexItemOutput>>> = vec![None; flex_inputs.len()];
@@ -604,6 +757,7 @@ impl MixedWaveSolver {
         let mut align_results: Vec<Option<Vec<f32>>> = vec![None; align_inputs.len()];
         let mut flex_lines_results: Vec<Option<FlexLinesOutput>> = vec![None; flex_lines_inputs.len()];
         let mut flex_cross_results: Vec<Option<FlexCrossOutput>> = vec![None; flex_cross_inputs.len()];
+        let mut flex_align_results: Vec<Option<FlexAlignOutput>> = vec![None; flex_align_inputs.len()];
 
         let flex_base_packed_indices: Vec<usize> = flex_base_inputs
             .iter()
@@ -716,6 +870,7 @@ impl MixedWaveSolver {
         let align_packed_indices: Vec<usize> = align_wg_indices.into_iter().chain(align_serial_indices).collect();
 
         let has_flex_cross_inputs = flex_cross_inputs.iter().any(|input| flex_cross_gpu_fields(input).is_some());
+        let has_flex_align_inputs = flex_align_inputs.iter().any(|input| flex_align_gpu_fields(input).is_some());
         if flex_packed_indices.is_empty()
             && grid_packed_indices.is_empty()
             && maximise_packed_indices.is_empty()
@@ -724,6 +879,7 @@ impl MixedWaveSolver {
             && align_packed_indices.is_empty()
             && flex_lines_packed_indices.is_empty()
             && !has_flex_cross_inputs
+            && !has_flex_align_inputs
         {
             return (
                 flex_results,
@@ -734,6 +890,7 @@ impl MixedWaveSolver {
                 align_results,
                 flex_lines_results,
                 flex_cross_results,
+                flex_align_results,
                 None,
             );
         }
@@ -881,6 +1038,97 @@ impl MixedWaveSolver {
         }
         let flex_cross_line_count = flex_cross_order.len();
         let flex_cross_params_data = vec![flex_cross_line_count as f32, flex_cross_wg_count as f32, 0.0, 0.0];
+
+        // Pack flex alignment containers into flattened line/item buffers.
+        struct FlexAlignSourceLine {
+            line: crate::compute::flex_align_research::GpuFlexAlignLineFields,
+            items: Vec<crate::compute::flex_align_research::GpuFlexAlignItemFields>,
+        }
+        let mut flex_align_sources: Vec<FlexAlignSourceLine> = Vec::new();
+        let mut flex_align_container_sources: Vec<Vec<usize>> = vec![Vec::new(); flex_align_inputs.len()];
+        for (input_index, input) in flex_align_inputs.iter().enumerate() {
+            let Some((line_fields, item_fields)) = flex_align_gpu_fields(input) else {
+                continue;
+            };
+            let mut item_cursor = 0usize;
+            for (line_field, line) in line_fields.into_iter().zip(input.lines.iter()) {
+                let count = line.items.len();
+                let items = item_fields[item_cursor..item_cursor + count].to_vec();
+                item_cursor += count;
+                let source_index = flex_align_sources.len();
+                flex_align_sources.push(FlexAlignSourceLine { line: line_field, items });
+                flex_align_container_sources[input_index].push(source_index);
+            }
+        }
+        let mut flex_align_wg_lines = Vec::new();
+        let mut flex_align_serial_lines = Vec::new();
+        for (index, line) in flex_align_sources.iter().enumerate() {
+            let count = line.items.len();
+            if (FLEX_ALIGN_PARALLEL_MIN_ITEMS..=FLEX_ALIGN_PARALLEL_MAX_ITEMS).contains(&count) {
+                flex_align_wg_lines.push(index);
+            } else {
+                flex_align_serial_lines.push(index);
+            }
+        }
+        let flex_align_wg_count = flex_align_wg_lines.len();
+        let flex_align_serial_count = flex_align_serial_lines.len();
+        let flex_align_order: Vec<usize> = flex_align_wg_lines.into_iter().chain(flex_align_serial_lines).collect();
+        let mut flex_align_packed_of_source = vec![0usize; flex_align_sources.len()];
+        let mut flex_align_item_start = vec![0usize; flex_align_sources.len()];
+        let mut flex_align_item_data: Vec<f32> = Vec::new();
+        let mut flex_align_line_data: Vec<f32> = Vec::with_capacity(flex_align_order.len() * FLEX_ALIGN_LINE_STRIDE);
+        let mut total_flex_align_items = 0usize;
+        for (line_index, &source_index) in flex_align_order.iter().enumerate() {
+            let source = &flex_align_sources[source_index];
+            let count = source.items.len();
+            flex_align_packed_of_source[source_index] = line_index;
+            flex_align_item_start[source_index] = total_flex_align_items;
+            flex_align_line_data.extend_from_slice(&[
+                total_flex_align_items as f32,
+                count as f32,
+                source.line.cross_size,
+                source.line.total_line_cross_size,
+                source.line.inner_main,
+                source.line.inner_cross,
+                source.line.gap_main,
+                source.line.gap_cross,
+                source.line.is_row,
+                source.line.dir_reverse,
+                source.line.is_column,
+                source.line.is_wrap_reverse,
+                source.line.is_wrap,
+                source.line.layout_rtl,
+                source.line.justify_keyword,
+                source.line.justify_safe,
+                source.line.align_content_keyword,
+                source.line.align_content_safe,
+                source.line.line_index,
+                source.line.num_lines,
+            ]);
+            for field in &source.items {
+                flex_align_item_data.extend_from_slice(&[
+                    field.outer_main,
+                    field.outer_cross,
+                    field.margin_left,
+                    field.margin_right,
+                    field.margin_top,
+                    field.margin_bottom,
+                    field.auto_left,
+                    field.auto_right,
+                    field.auto_top,
+                    field.auto_bottom,
+                    field.offset_cross_initial,
+                    field.baseline,
+                    field.align_keyword,
+                    field.align_safe,
+                    field.baseline_default,
+                    field._pad1,
+                ]);
+            }
+            total_flex_align_items += count;
+        }
+        let flex_align_line_count = flex_align_order.len();
+        let flex_align_params_data = vec![flex_align_line_count as f32, flex_align_wg_count as f32, 0.0, 0.0];
 
         // Pack flex lines.
         let mut flex_item_data = Vec::new();
@@ -1034,6 +1282,9 @@ impl MixedWaveSolver {
         let (flex_cross_items_off, flex_cross_items_size) = input_arena.add_section(&flex_cross_item_data);
         let (flex_cross_lines_off, flex_cross_lines_size) = input_arena.add_section(&flex_cross_line_data);
         let (flex_cross_params_off, flex_cross_params_size) = input_arena.add_section(&flex_cross_params_data);
+        let (flex_align_items_off, flex_align_items_size) = input_arena.add_section(&flex_align_item_data);
+        let (flex_align_lines_off, flex_align_lines_size) = input_arena.add_section(&flex_align_line_data);
+        let (flex_align_params_off, flex_align_params_size) = input_arena.add_section(&flex_align_params_data);
         let (flex_items_off, flex_items_size) = input_arena.add_section(&flex_item_data);
         let (flex_lines_off, flex_lines_size) = input_arena.add_section(&flex_line_data);
         let (flex_params_off, flex_params_size) = input_arena.add_section(&flex_params_data);
@@ -1065,6 +1316,9 @@ impl MixedWaveSolver {
         let (flex_cross_item_out_off, flex_cross_item_out_size) =
             output_arena.add_zero_section(total_flex_cross_items * FLEX_CROSS_ITEM_OUT_STRIDE);
         let (flex_cross_line_out_off, flex_cross_line_out_size) = output_arena.add_zero_section(flex_cross_line_count);
+        let (flex_align_item_out_off, flex_align_item_out_size) =
+            output_arena.add_zero_section(total_flex_align_items * FLEX_ALIGN_ITEM_OUT_STRIDE);
+        let (flex_align_line_out_off, flex_align_line_out_size) = output_arena.add_zero_section(flex_align_line_count);
 
         let input_buffer =
             self.lab.create_storage_buffer("mixed_wave_input_arena", &input_arena.bytes, wgpu::BufferUsages::STORAGE);
@@ -1108,6 +1362,19 @@ impl MixedWaveSolver {
                     bind_group_entry_slice(2, &output_buffer, flex_cross_item_out_off, flex_cross_item_out_size),
                     bind_group_entry_slice(3, &output_buffer, flex_cross_line_out_off, flex_cross_line_out_size),
                     bind_group_entry_slice(4, &input_buffer, flex_cross_params_off, flex_cross_params_size),
+                ],
+            })
+        });
+        let flex_align_bind = (!flex_align_sources.is_empty()).then(|| {
+            self.lab.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mixed_wave_flex_align_bind_group"),
+                layout: &self.flex_align.bind_group_layout,
+                entries: &[
+                    bind_group_entry_slice(0, &input_buffer, flex_align_items_off, flex_align_items_size),
+                    bind_group_entry_slice(1, &input_buffer, flex_align_lines_off, flex_align_lines_size),
+                    bind_group_entry_slice(2, &output_buffer, flex_align_item_out_off, flex_align_item_out_size),
+                    bind_group_entry_slice(3, &output_buffer, flex_align_line_out_off, flex_align_line_out_size),
+                    bind_group_entry_slice(4, &input_buffer, flex_align_params_off, flex_align_params_size),
                 ],
             })
         });
@@ -1189,6 +1456,7 @@ impl MixedWaveSolver {
         let has_flex_base = !flex_base_packed_indices.is_empty();
         let has_flex_lines = !flex_lines_packed_indices.is_empty();
         let has_flex_cross = !flex_cross_sources.is_empty();
+        let has_flex_align = !flex_align_sources.is_empty();
         let has_maximise = maximise_axis_count > 0;
         let has_stretch = stretch_axis_count > 0;
         let has_align = align_axis_count > 0;
@@ -1216,6 +1484,13 @@ impl MixedWaveSolver {
         };
         let flex_query = query_index;
         query_index += 2;
+        let flex_align_query = if has_flex_align {
+            let index = query_index;
+            query_index += 2;
+            Some(index)
+        } else {
+            None
+        };
         let maximise_query = if has_maximise {
             let index = query_index;
             query_index += 2;
@@ -1319,6 +1594,29 @@ impl MixedWaveSolver {
                 pass.dispatch_workgroups((flex_serial_count as u32).div_ceil(FLEX_WORKGROUP_SIZE), 1, 1);
             }
         }
+        if let Some(flex_align_query) = flex_align_query {
+            let timestamp_writes = self.lab.timestamp_writes_pair(measure_timestamps, flex_align_query);
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("mixed_wave_flex_align_pass"),
+                timestamp_writes,
+            });
+            if let Some(bind_group) = &flex_align_bind {
+                if flex_align_wg_count > 0 {
+                    pass.set_pipeline(&self.flex_align.parallel_pipeline);
+                    pass.set_bind_group(0, bind_group, &[]);
+                    pass.dispatch_workgroups(flex_align_wg_count as u32, 1, 1);
+                }
+                if flex_align_serial_count > 0 {
+                    pass.set_pipeline(&self.flex_align.pipeline);
+                    pass.set_bind_group(0, bind_group, &[]);
+                    pass.dispatch_workgroups(
+                        (flex_align_serial_count as u32).div_ceil(FLEX_ALIGN_WORKGROUP_SIZE),
+                        1,
+                        1,
+                    );
+                }
+            }
+        }
         if let Some(maximise_query) = maximise_query {
             let timestamp_writes = self.lab.timestamp_writes_pair(measure_timestamps, maximise_query);
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1408,6 +1706,10 @@ impl MixedWaveSolver {
             total_flex_cross_items * FLEX_CROSS_ITEM_OUT_STRIDE * std::mem::size_of::<f32>();
         let flex_cross_line_out_bytes = flex_cross_line_count * std::mem::size_of::<f32>();
         let flex_cross_out_bytes = flex_cross_item_out_bytes + flex_cross_line_out_bytes;
+        let flex_align_item_out_bytes =
+            total_flex_align_items * FLEX_ALIGN_ITEM_OUT_STRIDE * std::mem::size_of::<f32>();
+        let flex_align_line_out_bytes = flex_align_line_count * std::mem::size_of::<f32>();
+        let flex_align_out_bytes = flex_align_item_out_bytes + flex_align_line_out_bytes;
         let readback_bytes = (flex_base_out_bytes
             + flex_out_bytes
             + grid_out_bytes
@@ -1415,7 +1717,8 @@ impl MixedWaveSolver {
             + stretch_out_bytes
             + align_out_bytes
             + flex_collect_out_bytes
-            + flex_cross_out_bytes)
+            + flex_cross_out_bytes
+            + flex_align_out_bytes)
             .max(4);
         let staging_buffer = self.lab.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mixed_wave_readback"),
@@ -1516,6 +1819,25 @@ impl MixedWaveSolver {
                 flex_cross_line_out_bytes as u64,
             );
         }
+        let align_readback_base = cross_readback_base + flex_cross_item_out_bytes + flex_cross_line_out_bytes;
+        if flex_align_item_out_bytes > 0 {
+            encoder.copy_buffer_to_buffer(
+                &output_buffer,
+                flex_align_item_out_off as u64,
+                &staging_buffer,
+                align_readback_base as u64,
+                flex_align_item_out_bytes as u64,
+            );
+        }
+        if flex_align_line_out_bytes > 0 {
+            encoder.copy_buffer_to_buffer(
+                &output_buffer,
+                flex_align_line_out_off as u64,
+                &staging_buffer,
+                (align_readback_base + flex_align_item_out_bytes) as u64,
+                flex_align_line_out_bytes as u64,
+            );
+        }
         let timestamp_readback =
             self.lab.encode_timestamp_resolve_pairs(&mut encoder, measure_timestamps, timestamp_pairs);
         self.lab.queue.submit([encoder.finish()]);
@@ -1542,6 +1864,10 @@ impl MixedWaveSolver {
             }
             timing.flex_ns = pairs.get(cursor).copied();
             cursor += 1;
+            if has_flex_align {
+                timing.flex_align_ns = pairs.get(cursor).copied();
+                cursor += 1;
+            }
             if has_maximise {
                 timing.grid_maximise_ns = pairs.get(cursor).copied();
                 cursor += 1;
@@ -1673,6 +1999,40 @@ impl MixedWaveSolver {
             }
             flex_cross_results[input_index] = Some(FlexCrossOutput { lines: output_lines });
         }
+        let align_output_offset = align_readback_base / std::mem::size_of::<f32>();
+        let align_item_out_floats = flex_align_item_out_bytes / std::mem::size_of::<f32>();
+        for (input_index, _input) in flex_align_inputs.iter().enumerate() {
+            let source_indices = &flex_align_container_sources[input_index];
+            if source_indices.is_empty() {
+                continue;
+            }
+            let mut output_lines: Vec<FlexAlignLineOutput> = Vec::with_capacity(source_indices.len());
+            for &source_index in source_indices {
+                let source = &flex_align_sources[source_index];
+                let packed_line = flex_align_packed_of_source[source_index];
+                let start = flex_align_item_start[source_index];
+                let count = source.items.len();
+                let mut items = Vec::with_capacity(count);
+                for offset in 0..count {
+                    let base = align_output_offset + (start + offset) * FLEX_ALIGN_ITEM_OUT_STRIDE;
+                    items.push(FlexAlignItemOutput {
+                        margin: crate::geometry::Rect {
+                            left: mapped[base],
+                            right: mapped[base + 1],
+                            top: mapped[base + 2],
+                            bottom: mapped[base + 3],
+                        },
+                        offset_main: mapped[base + 4],
+                        offset_cross: mapped[base + 5],
+                    });
+                }
+                output_lines.push(FlexAlignLineOutput {
+                    offset_cross: mapped[align_output_offset + align_item_out_floats + packed_line],
+                    items,
+                });
+            }
+            flex_align_results[input_index] = Some(FlexAlignOutput { lines: output_lines });
+        }
         let _ = cross_line_out_floats;
         (
             flex_results,
@@ -1683,6 +2043,7 @@ impl MixedWaveSolver {
             align_results,
             flex_lines_results,
             flex_cross_results,
+            flex_align_results,
             timing,
         )
     }
