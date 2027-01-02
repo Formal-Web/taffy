@@ -38,12 +38,6 @@ pub use lanes::{DetailedGridLanesInfo, DetailedGridLanesItemInfo, compute_grid_l
 pub use types::{GridLineNames, GridLineNamesIter};
 
 mod alignment;
-mod explicit_grid;
-mod implicit_grid;
-#[cfg(feature = "grid_lanes")]
-mod lanes;
-mod placement;
-mod track_sizing;
 #[cfg(feature = "research-grid-align")]
 pub use alignment::research as grid_align_research;
 #[cfg(feature = "research-grid-fr")]
@@ -52,6 +46,12 @@ pub use track_sizing::research as grid_fr_research;
 pub use track_sizing::research_maximise as grid_maximise_research;
 #[cfg(feature = "research-grid-stretch")]
 pub use track_sizing::research_stretch as grid_stretch_research;
+mod explicit_grid;
+mod implicit_grid;
+#[cfg(feature = "grid_lanes")]
+mod lanes;
+mod placement;
+mod track_sizing;
 mod types;
 mod util;
 /// The grid container's resolved box, size constraints, alignment styles and available space,
@@ -686,6 +686,31 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     // Align columns
     let inline_size_without_scrollbar = f32_max(container_border_box.width - padding_border_size.width, 0.0);
     let inline_scrollbar_gutter_for_alignment = f32_min(scrollbar_gutter.x, inline_size_without_scrollbar);
+    #[cfg(feature = "research-grid-align")]
+    if !alignment::try_align_tracks_with_capture(
+        container_content_box.get(AbstractAxis::Inline),
+        Line {
+            start: padding.left + if direction.is_rtl() { inline_scrollbar_gutter_for_alignment } else { 0.0 },
+            end: padding.right + if direction.is_rtl() { 0.0 } else { inline_scrollbar_gutter_for_alignment },
+        },
+        Line { start: border.left, end: border.right },
+        &mut columns,
+        justify_content,
+        direction.is_rtl(),
+    ) {
+        align_tracks(
+            container_content_box.get(AbstractAxis::Inline),
+            Line {
+                start: padding.left + if direction.is_rtl() { inline_scrollbar_gutter_for_alignment } else { 0.0 },
+                end: padding.right + if direction.is_rtl() { 0.0 } else { inline_scrollbar_gutter_for_alignment },
+            },
+            Line { start: border.left, end: border.right },
+            &mut columns,
+            justify_content,
+            direction.is_rtl(),
+        );
+    }
+    #[cfg(not(feature = "research-grid-align"))]
     align_tracks(
         container_content_box.get(AbstractAxis::Inline),
         Line {
@@ -698,6 +723,25 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
         direction.is_rtl(),
     );
     // Align rows
+    #[cfg(feature = "research-grid-align")]
+    if !alignment::try_align_tracks_with_capture(
+        container_content_box.get(AbstractAxis::Block),
+        Line { start: padding.top, end: padding.bottom },
+        Line { start: border.top, end: border.bottom },
+        &mut rows,
+        align_content,
+        false,
+    ) {
+        align_tracks(
+            container_content_box.get(AbstractAxis::Block),
+            Line { start: padding.top, end: padding.bottom },
+            Line { start: border.top, end: border.bottom },
+            &mut rows,
+            align_content,
+            false,
+        );
+    }
+    #[cfg(not(feature = "research-grid-align"))]
     align_tracks(
         container_content_box.get(AbstractAxis::Block),
         Line { start: padding.top, end: padding.bottom },

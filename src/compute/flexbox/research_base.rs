@@ -4,15 +4,214 @@
 //! so no child measurement is required. Items outside this domain fall back to
 //! the stock resolution path.
 
-use super::{
-    FlexBaseContainerSizing, FlexBaseItemOutput as InternalOutput, FlexBaseItemSizing, FlexBasisPrepared,
-    resolve_flex_base_item,
-};
+use super::{AlgoConstants, FlexItem};
+use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
 use crate::geometry::{Point, Rect, Size};
-use crate::style::{AlignSelf, AvailableSpace, FlexDirection, Overflow};
-use crate::util::MaybeMath;
+use crate::style::{AlignSelf, AvailableSpace, FlexDirection, FlexboxItemStyle, Overflow};
+use crate::style_helpers::{TaffyMaxContent, TaffyMinContent};
+use crate::tree::{LayoutFlexboxContainer, LayoutPartialTreeExt};
+use crate::util::{MaybeMath, MaybeResolve};
 use std::cell::{Cell, RefCell};
 use std::vec::Vec;
+
+/// How an item's used flex basis was resolved before the pure base-size stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum FlexBasisPrepared {
+    /// The used flex basis is definite (branch A or a resolved sizing keyword).
+    Definite(f32),
+    /// The item must be measured under the given sizing-keyword constraint
+    /// (or under max-content when `None`).
+    Measure(Option<AvailableSpace>),
+}
+
+/// Container-side inputs for resolving one flex item's base size.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FlexBaseContainerSizing {
+    pub(super) dir: FlexDirection,
+    pub(super) available_space: Size<AvailableSpace>,
+    pub(super) cross_axis_parent_size: Option<f32>,
+    pub(super) has_definite_cross_size: bool,
+    pub(super) is_wrap: bool,
+    pub(super) line_count: Option<u16>,
+    pub(super) gap_cross: f32,
+}
+
+/// Item-side inputs for resolving one flex item's base size.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FlexBaseItemSizing {
+    pub(super) size: Size<Option<f32>>,
+    pub(super) min_size: Size<Option<f32>>,
+    pub(super) max_size: Size<Option<f32>>,
+    pub(super) aspect_ratio: Option<f32>,
+    pub(super) align_self: AlignSelf,
+    pub(super) overflow: Point<Overflow>,
+    pub(super) margin: Rect<f32>,
+    pub(super) margin_is_auto: Rect<bool>,
+    pub(super) padding: Rect<f32>,
+    pub(super) border: Rect<f32>,
+    pub(super) flex_basis: FlexBasisPrepared,
+}
+
+/// Which child measurement the base-size stage needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FlexMeasureKind {
+    MaxContentMain,
+    MinContentMain,
+}
+
+/// Observable outputs of resolving one flex item's base size.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FlexBaseInternalOutput {
+    pub(super) flex_basis: f32,
+    pub(super) inner_flex_basis: f32,
+    pub(super) flex_basis_is_definite: bool,
+    pub(super) resolved_minimum_main_size: f32,
+    pub(super) hypothetical_inner_main: f32,
+    pub(super) hypothetical_outer_main: f32,
+}
+
+fn divided_cross_space(container: &FlexBaseContainerSizing, cross_available_space: f32) -> f32 {
+    #[cfg(feature = "flexbox_balance")]
+    if let Some(line_count) = container.line_count {
+        if line_count > 1 {
+            let line_count = line_count as f32;
+            return (cross_available_space - (line_count - 1.0) * container.gap_cross) / line_count;
+        }
+    }
+    let _ = container;
+    cross_available_space
+}
+
+/// Resolve one flex item's base size and hypothetical main size from prepared
+/// style/container inputs, requesting child measurements only on branches that
+/// need them.
+pub(super) fn resolve_flex_base_item(
+    container: &FlexBaseContainerSizing,
+    item: &FlexBaseItemSizing,
+    measure: &mut impl FnMut(FlexMeasureKind, Size<Option<f32>>, Size<Option<f32>>, Size<AvailableSpace>) -> f32,
+) -> FlexBaseInternalOutput {
+    let dir = container.dir;
+    let cross_axis_parent_size = container.cross_axis_parent_size;
+    let child_parent_size = Size::from_cross(dir, cross_axis_parent_size);
+
+    let transferred_min_size = item.min_size.maybe_apply_aspect_ratio(item.aspect_ratio);
+    let transferred_max_size = item.max_size.maybe_apply_aspect_ratio(item.aspect_ratio);
+    let child_min_cross = transferred_min_size.cross(dir);
+    let child_max_cross = transferred_max_size.cross(dir);
+
+    let cross_axis_available_space: AvailableSpace = match container.available_space.cross(dir) {
+        AvailableSpace::Definite(val) => AvailableSpace::Definite(
+            (divided_cross_space(container, cross_axis_parent_size.unwrap_or(val)) - item.margin.cross_axis_sum(dir))
+                .max(0.0)
+                .maybe_clamp(child_min_cross, child_max_cross),
+        ),
+        AvailableSpace::MinContent => match child_min_cross {
+            Some(min) => AvailableSpace::Definite(min),
+            None => AvailableSpace::MinContent,
+        },
+        AvailableSpace::MaxContent => match child_max_cross {
+            Some(max) => AvailableSpace::Definite(max),
+            None => AvailableSpace::MaxContent,
+        },
+    };
+
+    let mut child_cross_size_is_definite = item.size.cross(dir).is_some();
+    let child_known_dimensions = {
+        let mut ckd = item.size.with_main(dir, None);
+        ckd.set_cross(
+            dir,
+            ckd.cross(dir).maybe_clamp(transferred_min_size.cross(dir), transferred_max_size.cross(dir)),
+        );
+        if item.align_self == AlignSelf::STRETCH
+            && !item.margin_is_auto.cross_start(dir)
+            && !item.margin_is_auto.cross_end(dir)
+            && ckd.cross(dir).is_none()
+        {
+            ckd.set_cross(dir, cross_axis_available_space.into_option());
+            child_cross_size_is_definite =
+                !container.is_wrap && container.has_definite_cross_size && cross_axis_parent_size.is_some();
+        }
+        ckd
+    };
+
+    let (flex_basis, mut flex_basis_is_definite, keyword_main_available_space) = match item.flex_basis {
+        FlexBasisPrepared::Definite(value) => (value, true, None),
+        FlexBasisPrepared::Measure(available) => (0.0, false, available),
+    };
+
+    let mut flex_basis = if flex_basis_is_definite {
+        flex_basis
+    } else if child_cross_size_is_definite {
+        if let (Some(ratio), Some(cross)) = (item.aspect_ratio, child_known_dimensions.cross(dir)) {
+            flex_basis_is_definite = true;
+            if dir.is_row() { cross * ratio } else { cross / ratio }
+        } else {
+            let child_available_space = Size::MAX_CONTENT
+                .with_main(
+                    dir,
+                    keyword_main_available_space.unwrap_or(
+                        if container.available_space.main(dir) == AvailableSpace::MinContent {
+                            AvailableSpace::MinContent
+                        } else {
+                            AvailableSpace::MaxContent
+                        },
+                    ),
+                )
+                .with_cross(dir, cross_axis_available_space);
+            measure(FlexMeasureKind::MaxContentMain, child_known_dimensions, child_parent_size, child_available_space)
+        }
+    } else {
+        let child_available_space = Size::MAX_CONTENT
+            .with_main(
+                dir,
+                keyword_main_available_space.unwrap_or(
+                    if container.available_space.main(dir) == AvailableSpace::MinContent {
+                        AvailableSpace::MinContent
+                    } else {
+                        AvailableSpace::MaxContent
+                    },
+                ),
+            )
+            .with_cross(dir, cross_axis_available_space);
+        measure(FlexMeasureKind::MaxContentMain, child_known_dimensions, child_parent_size, child_available_space)
+    };
+
+    let padding_border_sum = item.padding.main_axis_sum(dir) + item.border.main_axis_sum(dir);
+    flex_basis = flex_basis.max(padding_border_sum);
+    let inner_flex_basis = flex_basis - padding_border_sum;
+
+    let padding_border_axes_sums = (item.padding + item.border).sum_axes().map(Some);
+
+    let style_min_main_size =
+        item.min_size.or(item.overflow.map(Overflow::maybe_into_automatic_min_size).into()).main(dir);
+
+    let resolved_minimum_main_size = style_min_main_size.unwrap_or_else(|| {
+        let min_content_main_size = {
+            let child_available_space = Size::MIN_CONTENT.with_cross(dir, cross_axis_available_space);
+            measure(FlexMeasureKind::MinContentMain, child_known_dimensions, child_parent_size, child_available_space)
+        };
+
+        let clamped_min_content_size =
+            min_content_main_size.maybe_min(item.size.main(dir)).maybe_min(transferred_max_size.main(dir));
+        clamped_min_content_size.maybe_max(padding_border_axes_sums.main(dir))
+    });
+
+    let hypothetical_inner_min_main = resolved_minimum_main_size
+        .maybe_max(transferred_min_size.main(dir))
+        .maybe_max(padding_border_axes_sums.main(dir));
+    let hypothetical_inner_size =
+        flex_basis.maybe_clamp(Some(hypothetical_inner_min_main), transferred_max_size.main(dir));
+    let hypothetical_outer_size = hypothetical_inner_size + item.margin.main_axis_sum(dir);
+
+    FlexBaseInternalOutput {
+        flex_basis,
+        inner_flex_basis,
+        flex_basis_is_definite,
+        resolved_minimum_main_size,
+        hypothetical_inner_main: hypothetical_inner_size,
+        hypothetical_outer_main: hypothetical_outer_size,
+    }
+}
 
 /// The prepared inputs for flex base-size resolution for one flex container.
 #[derive(Clone, Debug, PartialEq)]
@@ -192,7 +391,7 @@ fn item_from_input(input: &FlexBaseItemInput) -> FlexBaseItemSizing {
     }
 }
 
-fn output_from_internal(output: InternalOutput) -> FlexBaseItemOutput {
+fn output_from_internal(output: FlexBaseInternalOutput) -> FlexBaseItemOutput {
     FlexBaseItemOutput {
         flex_basis: output.flex_basis,
         inner_flex_basis: output.inner_flex_basis,
@@ -312,7 +511,7 @@ fn style_min_main(item: &FlexBaseItemSizing, dir: FlexDirection) -> Option<f32> 
 /// The candidate fast path: fully-definite flex basis and style minimum main
 /// size, so no child measurement or cross-axis availability computation is
 /// needed.
-fn solve_item_fast(container: &FlexBaseContainerSizing, item: &FlexBaseItemSizing) -> Option<InternalOutput> {
+fn solve_item_fast(container: &FlexBaseContainerSizing, item: &FlexBaseItemSizing) -> Option<FlexBaseInternalOutput> {
     let dir = container.dir;
     let FlexBasisPrepared::Definite(basis) = item.flex_basis else {
         return None;
@@ -328,7 +527,7 @@ fn solve_item_fast(container: &FlexBaseContainerSizing, item: &FlexBaseItemSizin
     let hypothetical_inner_main =
         flex_basis.maybe_clamp(Some(hypothetical_inner_min_main), transferred_max_size.main(dir));
     let hypothetical_outer_main = hypothetical_inner_main + item.margin.main_axis_sum(dir);
-    Some(InternalOutput {
+    Some(FlexBaseInternalOutput {
         flex_basis,
         inner_flex_basis,
         flex_basis_is_definite: true,
@@ -338,18 +537,108 @@ fn solve_item_fast(container: &FlexBaseContainerSizing, item: &FlexBaseItemSizin
     })
 }
 
-/// Solve one internal item with the candidate solver if supported.
-pub(super) fn solve_item_research_internal(
-    container: &FlexBaseContainerSizing,
-    item: &FlexBaseItemSizing,
-    measure: &mut impl FnMut(super::FlexMeasureKind, Size<Option<f32>>, Size<Option<f32>>, Size<AvailableSpace>) -> f32,
-) -> InternalOutput {
-    if let Some(output) = solve_item_fast(container, item) {
-        return output;
+/// Try the candidate at the Taffy base-size seam. Returns `true` when every
+/// item in the container is in the supported domain and the candidate solved
+/// the whole container; otherwise captures the container and lets stock handle
+/// it.
+pub(super) fn try_determine_flex_base_size(
+    tree: &mut impl LayoutFlexboxContainer,
+    constants: &AlgoConstants,
+    available_space: Size<AvailableSpace>,
+    flex_items: &mut [FlexItem],
+) -> bool {
+    let dir = constants.dir;
+    let container = FlexBaseContainerSizing {
+        dir,
+        available_space,
+        cross_axis_parent_size: constants.node_inner_size.cross(dir),
+        has_definite_cross_size: constants.has_definite_cross_size,
+        is_wrap: constants.is_wrap,
+        #[cfg(feature = "flexbox_balance")]
+        line_count: constants.line_count,
+        #[cfg(not(feature = "flexbox_balance"))]
+        line_count: None,
+        gap_cross: constants.gap.cross(dir),
+    };
+
+    let mut prepared = Vec::with_capacity(flex_items.len());
+    for child in flex_items.iter() {
+        let child_style = tree.get_flexbox_child_style(child.node);
+        let box_sizing_adjustment = child.box_sizing_adjustment(&child_style).main(dir);
+        let percent_resolution_main_size =
+            if constants.known_main_size_is_definite { constants.node_inner_size.main(dir) } else { None };
+        let flex_basis_style = child_style.flex_basis();
+        let flex_basis = flex_basis_style
+            .maybe_resolve(percent_resolution_main_size, |val, basis| tree.calc(val, basis))
+            .maybe_add(box_sizing_adjustment);
+        let main_size = child.size.main(dir);
+        let main_stretch_size = percent_resolution_main_size.maybe_sub(child.margin.main_axis_sum(dir)).maybe_max(0.0);
+
+        let flex_basis = if flex_basis_style.is_content() {
+            FlexBasisPrepared::Measure(None)
+        } else if flex_basis_style.is_sizing_keyword() {
+            match resolve_sizing_keyword(
+                flex_basis_style,
+                main_stretch_size,
+                percent_resolution_main_size,
+                |val, basis| tree.calc(val, basis),
+            ) {
+                Some(SizingKeywordResolution::Exact(size)) => FlexBasisPrepared::Definite(size),
+                Some(SizingKeywordResolution::Measure(available)) => FlexBasisPrepared::Measure(Some(available)),
+                None => FlexBasisPrepared::Measure(None),
+            }
+        } else if let Some(value) = flex_basis.or(main_size.filter(|_| flex_basis_style.is_auto())) {
+            FlexBasisPrepared::Definite(value)
+        } else if flex_basis_style.is_auto() {
+            match resolve_sizing_keyword(
+                child.size_style.main(dir),
+                main_stretch_size,
+                percent_resolution_main_size,
+                |val, basis| tree.calc(val, basis),
+            ) {
+                Some(SizingKeywordResolution::Exact(size)) => FlexBasisPrepared::Definite(size),
+                Some(SizingKeywordResolution::Measure(available)) => FlexBasisPrepared::Measure(Some(available)),
+                None => FlexBasisPrepared::Measure(None),
+            }
+        } else {
+            FlexBasisPrepared::Measure(None)
+        };
+        drop(child_style);
+        prepared.push(FlexBaseItemSizing {
+            size: child.size,
+            min_size: child.min_size,
+            max_size: child.max_size,
+            aspect_ratio: child.aspect_ratio,
+            align_self: child.align_self,
+            overflow: child.overflow,
+            margin: child.margin,
+            margin_is_auto: child.margin_is_auto,
+            padding: child.padding,
+            border: child.border,
+            flex_basis,
+        });
     }
-    // `internal_supported` gates calls at the integration seam, so this is only
-    // reached for unusual direct calls.
-    resolve_flex_base_item(container, item, measure)
+
+    let all_supported = prepared.iter().all(|item| internal_supported(&container, item));
+    if CAPTURE_ACTIVE.with(|active| active.get()) {
+        let captured_items = prepared.iter().map(|item| capture_item_input(item, None, None)).collect();
+        capture_container(&container, captured_items);
+    }
+    if !all_supported {
+        return false;
+    }
+
+    for (child, item) in flex_items.iter_mut().zip(prepared.iter()) {
+        if let Some(output) = solve_item_fast(&container, item) {
+            child.flex_basis = output.flex_basis;
+            child.inner_flex_basis = output.inner_flex_basis;
+            child.flex_basis_is_definite = output.flex_basis_is_definite;
+            child.resolved_minimum_main_size = output.resolved_minimum_main_size;
+            child.hypothetical_inner_size.set_main(dir, output.hypothetical_inner_main);
+            child.hypothetical_outer_size.set_main(dir, output.hypothetical_outer_main);
+        }
+    }
+    true
 }
 
 /// Run the stock base-size stage on one public container input.
@@ -361,11 +650,10 @@ pub fn solve_container_stock(input: &FlexBaseContainerInput) -> Vec<FlexBaseItem
         .map(|item_input| {
             let item = item_from_input(item_input);
             let mut measure =
-                |kind: super::FlexMeasureKind, _: Size<Option<f32>>, _: Size<Option<f32>>, _: Size<AvailableSpace>| {
-                    match kind {
-                        super::FlexMeasureKind::MaxContentMain => item_input.measured_max_content_main,
-                        super::FlexMeasureKind::MinContentMain => item_input.measured_min_content_main,
-                    }
+                |kind: FlexMeasureKind, _: Size<Option<f32>>, _: Size<Option<f32>>, _: Size<AvailableSpace>| match kind
+                {
+                    FlexMeasureKind::MaxContentMain => item_input.measured_max_content_main,
+                    FlexMeasureKind::MinContentMain => item_input.measured_min_content_main,
                 };
             output_from_internal(resolve_flex_base_item(&container, &item, &mut measure))
         })
@@ -475,7 +763,7 @@ struct PreparedItem {
     measured_max: f32,
     measured_min: f32,
     supported: bool,
-    output: InternalOutput,
+    output: FlexBaseInternalOutput,
 }
 
 /// Prebuilt batch of flex containers for measuring solver cores without input
@@ -511,7 +799,7 @@ impl PreparedFlexBaseBatch {
                             measured_max: item_input.measured_max_content_main,
                             measured_min: item_input.measured_min_content_main,
                             supported,
-                            output: InternalOutput {
+                            output: FlexBaseInternalOutput {
                                 flex_basis: 0.0,
                                 inner_flex_basis: 0.0,
                                 flex_basis_is_definite: false,
@@ -553,7 +841,7 @@ impl PreparedFlexBaseBatch {
     pub fn reset(&mut self) {
         for container in self.containers.iter_mut() {
             for item in container.items.iter_mut() {
-                item.output = InternalOutput {
+                item.output = FlexBaseInternalOutput {
                     flex_basis: 0.0,
                     inner_flex_basis: 0.0,
                     flex_basis_is_definite: false,
@@ -572,15 +860,13 @@ impl PreparedFlexBaseBatch {
                 let item = prepared.item;
                 let measured_max = prepared.measured_max;
                 let measured_min = prepared.measured_min;
-                let mut measure = |kind: super::FlexMeasureKind,
-                                   _: Size<Option<f32>>,
-                                   _: Size<Option<f32>>,
-                                   _: Size<AvailableSpace>| {
-                    match kind {
-                        super::FlexMeasureKind::MaxContentMain => measured_max,
-                        super::FlexMeasureKind::MinContentMain => measured_min,
-                    }
-                };
+                let mut measure =
+                    |kind: FlexMeasureKind, _: Size<Option<f32>>, _: Size<Option<f32>>, _: Size<AvailableSpace>| {
+                        match kind {
+                            FlexMeasureKind::MaxContentMain => measured_max,
+                            FlexMeasureKind::MinContentMain => measured_min,
+                        }
+                    };
                 prepared.output = resolve_flex_base_item(&container.container, &item, &mut measure);
             }
         }
@@ -599,15 +885,13 @@ impl PreparedFlexBaseBatch {
                 let item = prepared.item;
                 let measured_max = prepared.measured_max;
                 let measured_min = prepared.measured_min;
-                let mut measure = |kind: super::FlexMeasureKind,
-                                   _: Size<Option<f32>>,
-                                   _: Size<Option<f32>>,
-                                   _: Size<AvailableSpace>| {
-                    match kind {
-                        super::FlexMeasureKind::MaxContentMain => measured_max,
-                        super::FlexMeasureKind::MinContentMain => measured_min,
-                    }
-                };
+                let mut measure =
+                    |kind: FlexMeasureKind, _: Size<Option<f32>>, _: Size<Option<f32>>, _: Size<AvailableSpace>| {
+                        match kind {
+                            FlexMeasureKind::MaxContentMain => measured_max,
+                            FlexMeasureKind::MinContentMain => measured_min,
+                        }
+                    };
                 prepared.output = resolve_flex_base_item(&container.container, &item, &mut measure);
             }
         }

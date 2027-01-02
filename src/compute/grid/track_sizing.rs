@@ -340,6 +340,11 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
 
     // 11.6. Maximise Tracks
     // Distributes free space (if any) to tracks with FINITE growth limits, up to their limits.
+    #[cfg(feature = "research-grid-maximise")]
+    if !research_maximise::try_maximise_tracks_with_capture(axis_tracks, available_grid_space.get(axis)) {
+        maximise_tracks(axis_tracks, available_grid_space.get(axis));
+    }
+    #[cfg(not(feature = "research-grid-maximise"))]
     maximise_tracks(axis_tracks, available_grid_space.get(axis));
 
     // For the purpose of the final two expansion steps ("Expand Flexible Tracks" and "Stretch auto Tracks"), we only want to expand
@@ -358,6 +363,22 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
 
     // 11.7. Expand Flexible Tracks
     // This step sizes flexible tracks using the largest value it can assign to an fr without exceeding the available space.
+    #[cfg(feature = "research-grid-fr")]
+    if !research::try_expand_flexible_tracks_with_capture(axis_tracks, axis_available_space_for_expansion) {
+        expand_flexible_tracks(
+            tree,
+            axis,
+            axis_tracks,
+            other_axis_tracks,
+            items,
+            axis_min_size,
+            axis_max_size,
+            axis_available_space_for_expansion,
+            inner_node_size,
+            get_track_size_estimate,
+        );
+    }
+    #[cfg(not(feature = "research-grid-fr"))]
     expand_flexible_tracks(
         tree,
         axis,
@@ -374,6 +395,15 @@ pub(super) fn track_sizing_algorithm<Tree: LayoutPartialTree>(
     // 11.8. Stretch auto Tracks
     // This step expands tracks that have an auto max track sizing function by dividing any remaining positive, definite free space equally amongst them.
     if axis_alignment == AlignContent::STRETCH {
+        #[cfg(feature = "research-grid-stretch")]
+        if !research_stretch::try_stretch_auto_tracks_with_capture(
+            axis_tracks,
+            axis_min_size,
+            axis_available_space_for_expansion,
+        ) {
+            stretch_auto_tracks(axis_tracks, axis_min_size, axis_available_space_for_expansion);
+        }
+        #[cfg(not(feature = "research-grid-stretch"))]
         stretch_auto_tracks(axis_tracks, axis_min_size, axis_available_space_for_expansion);
     }
 }
@@ -1223,13 +1253,6 @@ fn distribute_item_space_to_growth_limit(
 /// Distributes free space (if any) to tracks with FINITE growth limits, up to their limits.
 #[inline(always)]
 fn maximise_tracks(axis_tracks: &mut [GridTrack], axis_available_grid_space: AvailableSpace) {
-    #[cfg(feature = "research-grid-maximise")]
-    {
-        research_maximise::capture_axis(axis_tracks, axis_available_grid_space);
-        if research_maximise::try_maximise_tracks(axis_tracks, axis_available_grid_space) {
-            return;
-        }
-    }
     let used_space: f32 = axis_tracks.iter().map(|track| track.base_size).sum();
     let free_space = axis_available_grid_space.compute_free_space(used_space);
     if free_space == f32::INFINITY {
@@ -1254,20 +1277,6 @@ fn maximise_tracks(axis_tracks: &mut [GridTrack], axis_available_grid_space: Ava
 /// This step sizes flexible tracks using the largest value it can assign to an fr without exceeding the available space.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn expand_flexible_tracks_definite(axis_tracks: &mut [GridTrack], available_space: f32) {
-    let used_space: f32 = axis_tracks.iter().map(|track| track.base_size).sum();
-    let free_space = available_space - used_space;
-    let flex_fraction = if free_space <= 0.0 { 0.0 } else { find_size_of_fr(axis_tracks, available_space) };
-
-    // For each flexible track, if the product of the used flex fraction and the track’s flex factor is greater
-    // than the track’s base size, set its base size to that product.
-    for track in axis_tracks.iter_mut().filter(|track| track.max_track_sizing_function.is_fr()) {
-        let track_flex_factor = track.max_track_sizing_function.0.value();
-        track.base_size = f32_max(track.base_size, track_flex_factor * flex_fraction);
-    }
-}
-
-#[inline(always)]
 fn expand_flexible_tracks<Tree: LayoutPartialTree>(
     tree: &mut Tree,
     axis: AbstractAxis,
@@ -1280,25 +1289,21 @@ fn expand_flexible_tracks<Tree: LayoutPartialTree>(
     inner_node_size: Size<Option<f32>>,
     get_track_size_estimate: impl Fn(&GridTrack, Option<f32>, &Tree) -> Option<f32>,
 ) {
-    // Definite available space is the pure track-sizing path; indefinite sizing
-    // still depends on item measurements and stays on the stock path.
-    if let AvailableSpace::Definite(available_space) = axis_available_space_for_expansion {
-        #[cfg(feature = "research-grid-fr")]
-        {
-            research::capture_axis(axis_tracks, available_space);
-            if research::try_expand_flexible_tracks_definite(axis_tracks, available_space) {
-                return;
-            }
-        }
-        expand_flexible_tracks_definite(axis_tracks, available_space);
-        return;
-    }
-
     let mut item_sizer =
         IntrinsicSizeMeasurer { tree, other_axis_tracks, axis, inner_node_size, get_track_size_estimate };
 
     // First, find the grid’s used flex fraction:
     let flex_fraction = match axis_available_space_for_expansion {
+        // If the free space is zero:
+        //    The used flex fraction is zero.
+        // Otherwise, if the free space is a definite length:
+        //   The used flex fraction is the result of finding the size of an fr using all of the grid tracks and
+        //   a space to fill of the available grid space.
+        AvailableSpace::Definite(available_space) => {
+            let used_space: f32 = axis_tracks.iter().map(|track| track.base_size).sum();
+            let free_space = available_space - used_space;
+            if free_space <= 0.0 { 0.0 } else { find_size_of_fr(axis_tracks, available_space) }
+        }
         // If ... sizing the grid container under a min-content constraint the used flex fraction is zero.
         AvailableSpace::MinContent => 0.0,
         // Otherwise, if the free space is an indefinite length:
@@ -1355,7 +1360,6 @@ fn expand_flexible_tracks<Tree: LayoutPartialTree>(
                 flex_fraction
             }
         }
-        AvailableSpace::Definite(_) => unreachable!("definite expansion handled above"),
     };
 
     // For each flexible track, if the product of the used flex fraction and the track’s flex factor is greater
@@ -1440,13 +1444,6 @@ fn stretch_auto_tracks(
     axis_min_size: Option<f32>,
     axis_available_space_for_expansion: AvailableSpace,
 ) {
-    #[cfg(feature = "research-grid-stretch")]
-    {
-        research_stretch::capture_axis(axis_tracks, axis_min_size, axis_available_space_for_expansion);
-        if research_stretch::try_stretch_auto_tracks(axis_tracks, axis_min_size, axis_available_space_for_expansion) {
-            return;
-        }
-    }
     let num_auto_tracks = axis_tracks.iter().filter(|track| track.max_track_sizing_function.is_auto()).count();
     if num_auto_tracks > 0 {
         let used_space: f32 = axis_tracks.iter().map(|track| track.base_size).sum();
@@ -1471,10 +1468,6 @@ fn stretch_auto_tracks(
     }
 }
 
-/// Small constant to avoid infinite loops due to rounding errors when distributing space.
-/// Rather than stopping distributing extra space when it gets to exactly zero, stop below this amount.
-pub(super) const THRESHOLD: f32 = 0.01;
-
 /// Helper function for distributing space to tracks evenly
 /// Used by both distribute_item_space_to_base_size and maximise_tracks steps
 #[inline(always)]
@@ -1486,6 +1479,10 @@ fn distribute_space_up_to_limits(
     track_affected_property: impl Fn(&GridTrack) -> f32,
     track_limit: impl Fn(&GridTrack) -> f32,
 ) -> f32 {
+    /// Define a small constant to avoid infinite loops due to rounding errors. Rather than stopping distributing
+    /// extra space when it gets to exactly zero, we will stop when it falls below this amount
+    const THRESHOLD: f32 = 0.01;
+
     // Each iteration freezes at least one track at its limit, so the loop always completes within
     // `tracks.len() + 1` iterations. Non-finite values (which can arise from non-finite style inputs) can
     // prevent any space from being distributed, so we bound the iteration count to guarantee termination.

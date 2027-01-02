@@ -4,11 +4,14 @@
 //! back to back. Axes outside the supported domain fall back to stock.
 
 use super::super::types::GridTrack;
-use super::{THRESHOLD, maximise_tracks};
+use super::maximise_tracks;
 use crate::style::AvailableSpace;
 use crate::util::sys::f32_min;
 use std::cell::{Cell, RefCell};
 use std::vec::Vec;
+
+/// Small constant matching the stock distribution threshold.
+const THRESHOLD: f32 = 0.01;
 
 /// The inputs to track maximisation for one grid axis.
 #[derive(Clone, Debug, PartialEq)]
@@ -169,6 +172,19 @@ fn capacity_of(base_size: f32, growth_limit: f32, fit_content_limit: f32) -> f32
     f32_min(growth_limit, fit_content_limit) - base_size
 }
 
+/// Whether a track frozen by the sweep lands just below its limit in `f32`,
+/// where the stock iterative loop can stall on its remaining ulp budget.
+fn sweep_has_rounding_stall(
+    base_size: f32,
+    growth_limit: f32,
+    fit_content_limit: f32,
+    capacity: f32,
+    level: f32,
+) -> bool {
+    let limit = f32_min(growth_limit, fit_content_limit);
+    capacity > 0.0 && capacity <= level && base_size + capacity < limit
+}
+
 fn sweep_level(events: &mut [CapacityEvent], mut remaining: f32) -> f32 {
     events.sort_unstable_by(|left, right| {
         left.capacity
@@ -235,6 +251,12 @@ fn solve_input_research(input: &GridMaximiseAxisInput) -> Option<Vec<f32>> {
         return Some(input.tracks.iter().map(|track| track.base_size).collect());
     }
     let level = sweep_level(&mut events[..len], free_space);
+    if input.tracks.iter().any(|track| {
+        let capacity = capacity_of(track.base_size, track.growth_limit, track.fit_content_limit);
+        sweep_has_rounding_stall(track.base_size, track.growth_limit, track.fit_content_limit, capacity, level)
+    }) {
+        return Some(solve_axis_stock(input));
+    }
     Some(
         input
             .tracks
@@ -281,6 +303,12 @@ fn solve_tracks_research_with_scratch(
         return true;
     }
     let level = sweep_level(&mut events[..len], free_space);
+    if tracks.iter().any(|track| {
+        let capacity = capacity_of(track.base_size, track.growth_limit, track.fit_content_limit);
+        sweep_has_rounding_stall(track.base_size, track.growth_limit, track.fit_content_limit, capacity, level)
+    }) {
+        return false;
+    }
     for track in tracks.iter_mut() {
         let capacity = capacity_of(track.base_size, track.growth_limit, track.fit_content_limit);
         if capacity > 0.0 {
@@ -297,6 +325,12 @@ pub(super) fn try_maximise_tracks(tracks: &mut [GridTrack], available_space: Ava
     };
     let mut scratch = MaximiseScratch::new();
     solve_tracks_research_with_scratch(tracks, available_space, &mut scratch)
+}
+
+/// Capture an axis and try the candidate at the Taffy seam.
+pub(super) fn try_maximise_tracks_with_capture(tracks: &mut [GridTrack], available_space: AvailableSpace) -> bool {
+    capture_axis(tracks, available_space);
+    try_maximise_tracks(tracks, available_space)
 }
 
 /// Run the stock maximise-tracks stage on one public input.

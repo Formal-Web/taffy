@@ -181,11 +181,7 @@ fn compute_scalars(
     } else {
         0.0
     };
-    let first_offset = if num_tracks > 0 {
-        compute_alignment_offset(free_space, num_tracks, 0.0, track_alignment, false, true)
-    } else {
-        0.0
-    };
+    let first_offset = compute_alignment_offset(free_space, num_tracks, 0.0, track_alignment, false, true);
     let spacing = compute_alignment_offset(free_space, num_tracks, 0.0, track_alignment, false, false);
     GridAlignScalars { start_offset: origin + empty_grid_offset, first_offset, spacing, reversed: axis_is_reversed }
 }
@@ -278,6 +274,19 @@ pub(super) fn try_align_tracks(
     );
     apply_scalars_internal(tracks, scalars);
     true
+}
+
+/// Capture an axis and try the candidate at the Taffy seam.
+pub(in crate::compute::grid) fn try_align_tracks_with_capture(
+    content_box_size: f32,
+    padding: Line<f32>,
+    border: Line<f32>,
+    tracks: &mut [GridTrack],
+    alignment: AlignContent,
+    axis_is_reversed: bool,
+) -> bool {
+    capture_axis(content_box_size, padding, border, tracks, alignment, axis_is_reversed);
+    try_align_tracks(content_box_size, padding, border, tracks, alignment, axis_is_reversed)
 }
 
 /// Run the stock alignment stage on one public input.

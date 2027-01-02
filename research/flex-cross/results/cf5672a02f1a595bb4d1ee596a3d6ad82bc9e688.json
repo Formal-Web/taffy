@@ -1,0 +1,27 @@
+{
+  "stage": "flex-cross",
+  "commit": "cf5672a02f1a595bb4d1ee596a3d6ad82bc9e688",
+  "model_bounds": "prepared cross sizes; cross style auto/stretch/length, baselines, wrap/definite flags",
+  "comparison": {"checked": 160, "supported": 160, "unsupported": 0, "mismatches": 0, "max_difference": 0},
+  "altered_candidate_rejected": true,
+  "stock_unchanged": true,
+  "coverage": {"supported": 160, "unsupported": 0, "total": 160},
+  "timings": [
+    {"unit_size": 1, "batch_size": 1, "stock_ns_per_unit": 250.000, "candidate_ns_per_unit": 166.000, "ratio": 1.506},
+    {"unit_size": 1, "batch_size": 16, "stock_ns_per_unit": 190.125, "candidate_ns_per_unit": 114.562, "ratio": 1.660},
+    {"unit_size": 1, "batch_size": 64, "stock_ns_per_unit": 170.578, "candidate_ns_per_unit": 110.031, "ratio": 1.550},
+    {"unit_size": 4, "batch_size": 1, "stock_ns_per_unit": 334.000, "candidate_ns_per_unit": 208.000, "ratio": 1.606},
+    {"unit_size": 4, "batch_size": 16, "stock_ns_per_unit": 257.812, "candidate_ns_per_unit": 177.062, "ratio": 1.456},
+    {"unit_size": 4, "batch_size": 64, "stock_ns_per_unit": 260.406, "candidate_ns_per_unit": 171.875, "ratio": 1.515},
+    {"unit_size": 16, "batch_size": 1, "stock_ns_per_unit": 667.000, "candidate_ns_per_unit": 416.000, "ratio": 1.603},
+    {"unit_size": 16, "batch_size": 16, "stock_ns_per_unit": 588.562, "candidate_ns_per_unit": 346.375, "ratio": 1.699},
+    {"unit_size": 16, "batch_size": 64, "stock_ns_per_unit": 597.656, "candidate_ns_per_unit": 347.656, "ratio": 1.719},
+    {"unit_size": 64, "batch_size": 1, "stock_ns_per_unit": 2083.000, "candidate_ns_per_unit": 1125.000, "ratio": 1.852},
+    {"unit_size": 64, "batch_size": 16, "stock_ns_per_unit": 2005.188, "candidate_ns_per_unit": 1044.250, "ratio": 1.920},
+    {"unit_size": 64, "batch_size": 64, "stock_ns_per_unit": 2015.625, "candidate_ns_per_unit": 1036.453, "ratio": 1.945},
+    {"unit_size": 128, "batch_size": 1, "stock_ns_per_unit": 3958.000, "candidate_ns_per_unit": 2042.000, "ratio": 1.938},
+    {"unit_size": 128, "batch_size": 16, "stock_ns_per_unit": 3955.750, "candidate_ns_per_unit": 2000.000, "ratio": 1.978},
+    {"unit_size": 128, "batch_size": 64, "stock_ns_per_unit": 4074.219, "candidate_ns_per_unit": 2039.062, "ratio": 1.998}
+  ],
+  "machine": {"cores": 8, "os": "macos", "arch": "aarch64"}
+}

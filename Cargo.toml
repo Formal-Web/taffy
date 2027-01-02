@@ -147,6 +147,10 @@ name = "basic"
 doc-scrape-examples = true
 
 [[example]]
+name = "layout_discovery_driver"
+path = "research/driver/main.rs"
+
+[[example]]
 name = "flex_research_bench"
 path = "research/flex/bench.rs"
 required-features = ["research-flex-onepass"]

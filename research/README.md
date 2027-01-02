@@ -298,13 +298,40 @@ trees:
 ```
 research/
   README.md
+  check-stock.sh       # verifies stock src still matches fd161b1
+  run-stage.sh         # model check + tests + driver result for one stage
+  driver/
+    mod.rs             # shared Stage trait, comparison, timing and result writer
+    main.rs            # per-stage adapters
   <subject>/
     <Base>.tla
     <Refinement>.tla
     MC_<Config>.tla
     MC_<Config>.cfg
     verify.sh          # runs the TLC configurations
+    results/           # driver result JSON files named by commit
 ```
+
+Stock functions keep their upstream `fd161b1` bodies; candidate selection lives
+in the caller behind a Cargo feature. Run `research/check-stock.sh` to check that
+every upstream line remains and every added source line belongs to a
+deterministic feature-gated call site or module declaration.
+
+One command runs the model check, the stage differential and Taffy suite, and
+the shared driver benchmark/result for a stage:
+
+```sh
+research/run-stage.sh grid-maximise
+research/run-stage.sh flex --gpu
+```
+
+The shared driver (`research/driver/mod.rs`) owns comparison and timing for
+every stage through the `Stage` trait: it compares candidate against stock,
+repeats the comparison with a deliberately altered candidate to confirm the
+comparison fails while stock is unchanged, and writes commit, model bounds,
+mismatches, coverage, timings and machine data under
+`research/<stage>/results/<commit>.json`. Pass a stage's feature to
+`layout_discovery_driver` directly to run only the comparison/timing part.
 
 TLC runs use `tla2tools.jar` at the TLA+ Toolbox path by default; override with
 `TLA2TOOLS_JAR`, `TLC_WORKERS`, or `JAVA`. Each configuration runs in a

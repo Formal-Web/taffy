@@ -4,7 +4,7 @@
 //! break constraint and partitions the items into contiguous lines. Inputs
 //! outside the finite prepared domain fall back to the stock stage.
 
-use super::{AlgoConstants, FlexItem, collect_flex_lines_stock};
+use super::{AlgoConstants, FlexItem, FlexLine, collect_flex_lines};
 use crate::geometry::{Point, Rect, Size};
 use crate::style::{
     AlignContent, AlignItems, AvailableSpace, Contain, Dimension, Direction, FlexDirection, JustifyContent, Overflow,
@@ -104,17 +104,26 @@ fn container_input_from_internal(
 }
 
 /// Try the candidate at the integration seam, capturing the prepared input
-/// whenever capture is active. Returns line lengths on success.
-pub(super) fn solve_or_capture(
+/// whenever capture is active. Returns the lines on success.
+pub(super) fn try_collect_flex_lines<'a>(
     constants: &AlgoConstants,
     available_space: Size<AvailableSpace>,
-    flex_items: &[FlexItem],
-) -> Option<Vec<usize>> {
-    let input = container_input_from_internal(constants, available_space, flex_items);
+    flex_items: &'a mut Vec<FlexItem>,
+) -> Option<Vec<FlexLine<'a>>> {
+    let input = container_input_from_internal(constants, available_space, flex_items.as_slice());
     if CAPTURE_ACTIVE.with(|active| active.get()) {
         CAPTURED_CONTAINERS.with(|containers| containers.borrow_mut().push(input.clone()));
     }
-    solve_container_research(&input).map(|output| output.line_item_counts)
+    let counts = solve_container_research(&input)?.line_item_counts;
+    let mut lines = Vec::with_capacity(counts.len());
+    let mut rest = flex_items.as_mut_slice();
+    for count in counts {
+        let (line_items, remainder) = rest.split_at_mut(count);
+        lines.push(FlexLine { items: line_items, cross_size: 0.0, offset_cross: 0.0 });
+        rest = remainder;
+    }
+    debug_assert!(rest.is_empty());
+    Some(lines)
 }
 
 fn available_space_supported(space: AvailableSpace) -> bool {
@@ -260,7 +269,7 @@ pub fn solve_container_stock(input: &FlexLinesContainerInput) -> FlexLinesOutput
         })
         .collect();
     let counts =
-        collect_flex_lines_stock(&constants, available_space, &mut items).iter().map(|line| line.items.len()).collect();
+        collect_flex_lines(&constants, available_space, &mut items).iter().map(|line| line.items.len()).collect();
     FlexLinesOutput { line_item_counts: counts }
 }
 

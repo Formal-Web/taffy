@@ -5,7 +5,7 @@
 //! one-pass candidate implements the `FlexOnePass.tla` refinement for growing lines
 //! with no margins or gaps and flex grow factors >= 1; other lines fall back to stock.
 
-use super::{AlgoConstants, FlexItem, FlexLine, resolve_flexible_lengths_stock, sum_axis_gaps};
+use super::{AlgoConstants, FlexItem, FlexLine, resolve_flexible_lengths, sum_axis_gaps};
 use crate::geometry::{Point, Rect, Size};
 use crate::style::{AlignContent, AlignItems, Contain, Dimension, Direction, FlexDirection, JustifyContent, Overflow};
 use crate::tree::{NodeId, OofCandidates};
@@ -234,7 +234,7 @@ pub fn solve_line_stock(input: &FlexLineInput) -> Vec<FlexItemOutput> {
     let mut items = items_from_input(input);
     {
         let mut line = FlexLine { items: &mut items, cross_size: 0.0, offset_cross: 0.0 };
-        resolve_flexible_lengths_stock(&mut line, &constants);
+        resolve_flexible_lengths(&mut line, &constants);
     }
     outputs_from_items(&items, input.dir)
 }
@@ -376,7 +376,7 @@ pub fn solve_line_research(input: &FlexLineInput) -> Vec<FlexItemOutput> {
     {
         let mut line = FlexLine { items: &mut items, cross_size: 0.0, offset_cross: 0.0 };
         if !try_resolve_flexible_lengths_onepass(&mut line, &constants) {
-            resolve_flexible_lengths_stock(&mut line, &constants);
+            resolve_flexible_lengths(&mut line, &constants);
         }
     }
     outputs_from_items(&items, input.dir)
@@ -750,7 +750,7 @@ impl PreparedFlexBatch {
         for line in self.lines.iter_mut() {
             let PreparedFlexLine { items, constants, .. } = line;
             let mut flex_line = FlexLine { items, cross_size: 0.0, offset_cross: 0.0 };
-            resolve_flexible_lengths_stock(&mut flex_line, constants);
+            resolve_flexible_lengths(&mut flex_line, constants);
         }
     }
 
@@ -761,7 +761,7 @@ impl PreparedFlexBatch {
             let PreparedFlexLine { items, constants, supported } = line;
             let mut flex_line = FlexLine { items, cross_size: 0.0, offset_cross: 0.0 };
             if !*supported || !try_resolve_flexible_lengths_onepass_with_scratch(&mut flex_line, constants, scratch) {
-                resolve_flexible_lengths_stock(&mut flex_line, constants);
+                resolve_flexible_lengths(&mut flex_line, constants);
             }
         }
     }

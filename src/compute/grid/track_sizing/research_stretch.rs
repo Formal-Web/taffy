@@ -174,6 +174,16 @@ pub(super) fn try_stretch_auto_tracks(
     solve_tracks_research(tracks, available_space, min_size)
 }
 
+/// Capture an axis and try the candidate at the Taffy seam.
+pub(super) fn try_stretch_auto_tracks_with_capture(
+    tracks: &mut [GridTrack],
+    min_size: Option<f32>,
+    available_space: AvailableSpace,
+) -> bool {
+    capture_axis(tracks, min_size, available_space);
+    try_stretch_auto_tracks(tracks, min_size, available_space)
+}
+
 /// Run the stock stretch-auto-tracks stage on one public input.
 pub fn solve_axis_stock(input: &GridStretchAxisInput) -> Vec<f32> {
     let mut tracks = tracks_from_input(input);

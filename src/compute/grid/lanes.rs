@@ -1509,6 +1509,19 @@ pub fn compute_grid_lanes_layout<Tree: LayoutGridContainer>(
     // aligned before the items are measured against their grid areas.
     let inline_size_without_scrollbar = f32_max(grid_axis_border_box - padding_border_size.width, 0.0);
     let inline_scrollbar_gutter_for_alignment = f32_min(scrollbar_gutter.x, inline_size_without_scrollbar);
+    #[cfg(feature = "research-grid-align")]
+    let align_tracks = |content_box_size, padding, border, tracks: &mut [GridTrack], alignment, axis_is_reversed| {
+        if !super::alignment::try_align_tracks_with_capture(
+            content_box_size,
+            padding,
+            border,
+            tracks,
+            alignment,
+            axis_is_reversed,
+        ) {
+            super::alignment::align_tracks(content_box_size, padding, border, tracks, alignment, axis_is_reversed);
+        }
+    };
     match grid_axis {
         AbstractAxis::Inline => align_tracks(
             grid_axis_content_box,

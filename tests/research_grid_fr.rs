@@ -173,7 +173,12 @@ fn fallback_inputs_use_stock_exactly() {
     for (index, input) in cases.iter().enumerate() {
         assert!(!research_supported(input), "case {index} should fall back");
         assert!(solve_axis_research(input).is_none(), "case {index} should fall back");
-        assert_eq!(solve_axis_dispatch(input), solve_axis_stock(input), "case {index}");
+        let dispatch = solve_axis_dispatch(input);
+        let stock = solve_axis_stock(input);
+        assert_eq!(dispatch.len(), stock.len(), "case {index}");
+        for (actual, expected) in dispatch.iter().zip(stock.iter()) {
+            assert_eq!(actual.to_bits(), expected.to_bits(), "case {index}");
+        }
     }
 }
 

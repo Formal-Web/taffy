@@ -4,8 +4,8 @@
 //! inputs back to back. Lines outside the supported domain fall back to stock.
 
 use super::super::types::GridTrack;
-use super::expand_flexible_tracks_definite;
-use crate::style::{MaxTrackSizingFunction, MinTrackSizingFunction};
+use super::find_size_of_fr;
+use crate::style::{AvailableSpace, MaxTrackSizingFunction, MinTrackSizingFunction};
 use std::cell::{Cell, RefCell};
 use std::vec::Vec;
 
@@ -236,10 +236,33 @@ fn f32_max(a: f32, b: f32) -> f32 {
     if a > b { a } else { b }
 }
 
+/// Stock definite-space flexible-track expansion used by the public stock reference.
+fn expand_flexible_tracks_definite(tracks: &mut [GridTrack], available_space: f32) {
+    let used_space: f32 = tracks.iter().map(|track| track.base_size).sum();
+    let free_space = available_space - used_space;
+    let flex_fraction = if free_space <= 0.0 { 0.0 } else { find_size_of_fr(tracks, available_space) };
+    for track in tracks.iter_mut().filter(|track| track.max_track_sizing_function.is_fr()) {
+        let track_flex_factor = track.max_track_sizing_function.0.value();
+        track.base_size = f32_max(track.base_size, track_flex_factor * flex_fraction);
+    }
+}
+
 /// Apply the candidate solver to an internal definite-space track slice.
 pub(super) fn try_expand_flexible_tracks_definite(tracks: &mut [GridTrack], available_space: f32) -> bool {
     let mut scratch = FrSweepScratch::new();
     solve_tracks_research_with_scratch(tracks, available_space, &mut scratch)
+}
+
+/// Capture an axis and try the candidate at the Taffy seam.
+pub(super) fn try_expand_flexible_tracks_with_capture(
+    tracks: &mut [GridTrack],
+    available_space: AvailableSpace,
+) -> bool {
+    let AvailableSpace::Definite(available_space) = available_space else {
+        return false;
+    };
+    capture_axis(tracks, available_space);
+    try_expand_flexible_tracks_definite(tracks, available_space)
 }
 
 /// Run the stock flexible-track stage on one public input.
