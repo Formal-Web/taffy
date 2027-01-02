@@ -21,6 +21,7 @@ use crate::tree::{
 use crate::util::MaybeMath;
 use crate::util::sys::DefaultCheapStr;
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec::Vec;
 
 /// The prepared inputs for one flex container's cross size determination.
@@ -260,6 +261,22 @@ pub(crate) struct GpuFlexCrossLineFields {
     pub _pad1: f32,
 }
 
+static CANDIDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Reset the candidate-call counter used by the shared driver self-test.
+pub fn reset_candidate_calls() {
+    CANDIDATE_CALLS.store(0, Ordering::Relaxed);
+}
+
+/// Number of entries into candidate code since the last reset.
+pub fn candidate_calls() -> usize {
+    CANDIDATE_CALLS.load(Ordering::Relaxed)
+}
+
+fn record_candidate_call() {
+    CANDIDATE_CALLS.fetch_add(1, Ordering::Relaxed);
+}
+
 thread_local! {
     static CAPTURE_ACTIVE: Cell<bool> = const { Cell::new(false) };
     static CAPTURED_CONTAINERS: RefCell<Vec<FlexCrossContainerInput>> = const { RefCell::new(Vec::new()) };
@@ -471,6 +488,7 @@ pub(crate) fn solve_hypothetical_cross_item(
     item: &mut FlexCrossItemInput,
     measure: &mut impl FnMut(LayoutInput) -> f32,
 ) {
+    record_candidate_call();
     let dir = ctx.dir;
     let padding_border_sum = (item.padding + item.border).cross_axis_sum(dir);
     if line_cross_size_is_known(ctx) && is_stretched(ctx, item) && !participates_in_baseline(ctx, item) {
@@ -571,6 +589,7 @@ pub(crate) fn solve_line_baselines(
 
 /// Resolve one line's item baselines using the item's own prepared values.
 pub(crate) fn solve_line_baselines_prepared(ctx: &CrossContext, items: &mut [FlexCrossItemInput]) {
+    record_candidate_call();
     if !ctx.dir.is_row() {
         return;
     }
@@ -590,6 +609,7 @@ pub(crate) fn solve_line_baselines_prepared(ctx: &CrossContext, items: &mut [Fle
 
 /// Compute one line's cross size from prepared item hypothetical sizes/baselines.
 pub(crate) fn solve_line_cross_size(ctx: &CrossContext, items: &[FlexCrossItemInput]) -> f32 {
+    record_candidate_call();
     let dir = ctx.dir;
     if !ctx.is_wrap && ctx.node_size.cross(dir).is_some() {
         let cross_axis_padding_border = ctx.content_box_inset.cross_axis_sum(dir);
@@ -958,6 +978,7 @@ fn solve_container_candidate_in_place(
 /// Run the candidate solver on one public container input, returning `None`
 /// when the input is outside the prepared domain.
 pub fn solve_container_research(input: &FlexCrossContainerInput) -> Option<FlexCrossOutput> {
+    record_candidate_call();
     if !input_supported(input) {
         return None;
     }

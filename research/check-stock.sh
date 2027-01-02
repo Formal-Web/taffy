@@ -16,6 +16,27 @@ if ! git cat-file -e "${STOCK_COMMIT}^{commit}" 2>/dev/null; then
 fi
 
 failed=0
+APPROVED_PATCH="$ROOT/research/approved-stock.patch"
+
+# 0. The complete diff of existing upstream source files must match the
+#    approved patch exactly. This prevents adding unapproved code inside an
+#    existing feature-gated region or immediately after it.
+if [[ ! -f "$APPROVED_PATCH" ]]; then
+    echo "FAIL  missing approved stock patch: $APPROVED_PATCH" >&2
+    exit 1
+fi
+stock_paths=()
+while IFS= read -r stock_path; do
+    stock_paths+=("$stock_path")
+done < <(git ls-tree -r --name-only "$STOCK_COMMIT" -- src)
+current_patch="$(mktemp "${TMPDIR:-/tmp}/taffy-stock-diff.XXXXXX")"
+trap 'rm -f "$current_patch"' EXIT
+git diff --no-color --no-ext-diff --binary "$STOCK_COMMIT" -- "${stock_paths[@]}" > "$current_patch"
+if ! cmp -s "$APPROVED_PATCH" "$current_patch"; then
+    echo "FAIL  current src diff does not match $APPROVED_PATCH" >&2
+    diff -u "$APPROVED_PATCH" "$current_patch" | head -120 >&2 || true
+    failed=1
+fi
 
 # 1. Every upstream line is still present: no deletions from existing src files.
 while IFS=$'\t' read -r added deleted path; do

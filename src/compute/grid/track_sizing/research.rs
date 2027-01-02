@@ -3,10 +3,14 @@
 //! tests and benchmarks run the stock stage and candidate solvers on identical
 //! inputs back to back. Lines outside the supported domain fall back to stock.
 
-use super::super::types::GridTrack;
-use super::find_size_of_fr;
-use crate::style::{AvailableSpace, MaxTrackSizingFunction, MinTrackSizingFunction};
+use super::super::types::{GridItem, GridTrack};
+use super::expand_flexible_tracks;
+use crate::geometry::{AbstractAxis, Size};
+use crate::style::{AvailableSpace, MaxTrackSizingFunction, MinTrackSizingFunction, Style};
+use crate::tree::{LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, TraversePartialTree};
+use crate::util::sys::DefaultCheapStr;
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec::Vec;
 
 /// Largest sum of flex factors accepted by the candidate solver.
@@ -29,6 +33,22 @@ pub struct GridFrTrackInput {
     /// The track's flex factor if its max track sizing function is `fr`,
     /// otherwise `None`.
     pub flex_factor: Option<f32>,
+}
+
+static CANDIDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Reset the candidate-call counter used by the shared driver self-test.
+pub fn reset_candidate_calls() {
+    CANDIDATE_CALLS.store(0, Ordering::Relaxed);
+}
+
+/// Number of entries into candidate code since the last reset.
+pub fn candidate_calls() -> usize {
+    CANDIDATE_CALLS.load(Ordering::Relaxed)
+}
+
+fn record_candidate_call() {
+    CANDIDATE_CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
 thread_local! {
@@ -173,6 +193,7 @@ fn solve_tracks_research_with_scratch(
     available_space: f32,
     scratch: &mut FrSweepScratch,
 ) -> bool {
+    record_candidate_call();
     if !tracks_supported(tracks, available_space) {
         return false;
     }
@@ -236,19 +257,70 @@ fn f32_max(a: f32, b: f32) -> f32 {
     if a > b { a } else { b }
 }
 
-/// Stock definite-space flexible-track expansion used by the public stock reference.
-fn expand_flexible_tracks_definite(tracks: &mut [GridTrack], available_space: f32) {
-    let used_space: f32 = tracks.iter().map(|track| track.base_size).sum();
-    let free_space = available_space - used_space;
-    let flex_fraction = if free_space <= 0.0 { 0.0 } else { find_size_of_fr(tracks, available_space) };
-    for track in tracks.iter_mut().filter(|track| track.max_track_sizing_function.is_fr()) {
-        let track_flex_factor = track.max_track_sizing_function.0.value();
-        track.base_size = f32_max(track.base_size, track_flex_factor * flex_fraction);
+/// Minimal tree needed by the stock definite-space branch of
+/// `expand_flexible_tracks`; the definite branch never calls tree methods.
+struct StockGridTree {
+    style: Style,
+}
+
+impl TraversePartialTree for StockGridTree {
+    type ChildIter<'a>
+        = core::iter::Empty<NodeId>
+    where
+        Self: 'a;
+
+    fn child_ids(&self, _parent_node_id: NodeId) -> Self::ChildIter<'_> {
+        core::iter::empty()
+    }
+
+    fn child_count(&self, _parent_node_id: NodeId) -> usize {
+        0
+    }
+
+    fn get_child_id(&self, _parent_node_id: NodeId, _child_index: usize) -> NodeId {
+        unreachable!("stock grid research tree has no children")
     }
 }
 
+impl LayoutPartialTree for StockGridTree {
+    type CoreContainerStyle<'a>
+        = &'a Style
+    where
+        Self: 'a;
+    type CustomIdent = DefaultCheapStr;
+
+    fn get_core_container_style(&self, _node_id: NodeId) -> Self::CoreContainerStyle<'_> {
+        &self.style
+    }
+
+    fn set_unrounded_layout(&mut self, _node_id: NodeId, _layout: &crate::tree::Layout) {}
+
+    fn compute_child_layout(&mut self, _node_id: NodeId, _inputs: LayoutInput) -> LayoutOutput {
+        unreachable!("stock grid definite expansion does not measure children")
+    }
+}
+
+/// Run Taffy's stock definite-space `expand_flexible_tracks` on one axis.
+fn expand_flexible_tracks_stock(tracks: &mut [GridTrack], available_space: f32) {
+    let mut tree = StockGridTree { style: Style::default() };
+    let mut items: Vec<GridItem> = Vec::new();
+    let other_axis_tracks: [GridTrack; 0] = [];
+    expand_flexible_tracks(
+        &mut tree,
+        AbstractAxis::Inline,
+        tracks,
+        &other_axis_tracks,
+        &mut items,
+        None,
+        None,
+        AvailableSpace::Definite(available_space),
+        Size::NONE,
+        |_, _, _| None,
+    );
+}
+
 /// Apply the candidate solver to an internal definite-space track slice.
-pub(super) fn try_expand_flexible_tracks_definite(tracks: &mut [GridTrack], available_space: f32) -> bool {
+pub(super) fn try_expand_flexible_tracks(tracks: &mut [GridTrack], available_space: f32) -> bool {
     let mut scratch = FrSweepScratch::new();
     solve_tracks_research_with_scratch(tracks, available_space, &mut scratch)
 }
@@ -262,18 +334,19 @@ pub(super) fn try_expand_flexible_tracks_with_capture(
         return false;
     };
     capture_axis(tracks, available_space);
-    try_expand_flexible_tracks_definite(tracks, available_space)
+    try_expand_flexible_tracks(tracks, available_space)
 }
 
 /// Run the stock flexible-track stage on one public input.
 pub fn solve_axis_stock(input: &GridFrAxisInput) -> Vec<f32> {
     let mut tracks = tracks_from_input(input);
-    expand_flexible_tracks_definite(&mut tracks, input.available_space);
+    expand_flexible_tracks_stock(&mut tracks, input.available_space);
     tracks.iter().map(|track| track.base_size).collect()
 }
 
 /// Run the candidate solver on one public input, returning `None` when unsupported.
 pub fn solve_axis_research(input: &GridFrAxisInput) -> Option<Vec<f32>> {
+    record_candidate_call();
     if !input_supported(input) {
         return None;
     }
@@ -290,6 +363,7 @@ pub fn solve_axis_research(input: &GridFrAxisInput) -> Option<Vec<f32>> {
 /// collection and final updates are chunked across threads, while sorting and
 /// the threshold sweep stay serial.
 pub fn solve_axis_research_within_unit_parallel(input: &GridFrAxisInput, threads: usize) -> Option<Vec<f32>> {
+    record_candidate_call();
     if !input_supported(input) {
         return None;
     }
@@ -487,7 +561,7 @@ impl PreparedGridBatch {
     /// Solve every axis with the stock implementation.
     pub fn solve_stock(&mut self) {
         for axis in self.axes.iter_mut() {
-            expand_flexible_tracks_definite(&mut axis.tracks, axis.available_space);
+            expand_flexible_tracks_stock(&mut axis.tracks, axis.available_space);
         }
     }
 
@@ -496,7 +570,7 @@ impl PreparedGridBatch {
         let PreparedGridBatch { axes, scratch, .. } = self;
         for axis in axes.iter_mut() {
             if !axis.supported || !solve_tracks_research_with_scratch(&mut axis.tracks, axis.available_space, scratch) {
-                expand_flexible_tracks_definite(&mut axis.tracks, axis.available_space);
+                expand_flexible_tracks_stock(&mut axis.tracks, axis.available_space);
             }
         }
     }

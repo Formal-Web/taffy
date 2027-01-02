@@ -125,6 +125,7 @@ research-grid-stretch = ["grid", "std"]
 research-grid-stretch-gpu = ["research-grid-stretch", "dep:wgpu", "dep:pollster"]
 
 [dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 serde_json = "1.0.93"
 roxmltree = "0.21.1"
 taffy_test_helpers = { path = "tests/common"}

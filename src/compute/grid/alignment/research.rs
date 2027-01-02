@@ -9,6 +9,7 @@ use crate::compute::common::alignment::{apply_alignment_fallback, compute_alignm
 use crate::geometry::Line;
 use crate::style::{AlignContent, AlignContentKeyword};
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec::Vec;
 
 /// The inputs to track alignment for one grid axis.
@@ -44,6 +45,22 @@ pub(crate) struct GridAlignScalars {
     pub(crate) first_offset: f32,
     pub(crate) spacing: f32,
     pub(crate) reversed: bool,
+}
+
+static CANDIDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Reset the candidate-call counter used by the shared driver self-test.
+pub fn reset_candidate_calls() {
+    CANDIDATE_CALLS.store(0, Ordering::Relaxed);
+}
+
+/// Number of entries into candidate code since the last reset.
+pub fn candidate_calls() -> usize {
+    CANDIDATE_CALLS.load(Ordering::Relaxed)
+}
+
+fn record_candidate_call() {
+    CANDIDATE_CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
 thread_local! {
@@ -207,6 +224,7 @@ pub(crate) fn scalars_for_gpu(input: &GridAlignAxisInput) -> Option<GridAlignSca
 }
 
 fn apply_scalars_public(input: &GridAlignAxisInput, scalars: GridAlignScalars) -> Vec<f32> {
+    record_candidate_call();
     let len = input.tracks.len();
     let mut offsets = vec![0.0f32; len];
     let mut total_offset = scalars.start_offset;
@@ -261,6 +279,7 @@ pub(super) fn try_align_tracks(
     alignment: AlignContent,
     axis_is_reversed: bool,
 ) -> bool {
+    record_candidate_call();
     if !tracks_supported(tracks, content_box_size, padding, border, alignment) {
         return false;
     }
@@ -312,6 +331,7 @@ pub fn solve_axis_research(input: &GridAlignAxisInput) -> Option<Vec<f32>> {
 /// Run the candidate with CPU parallelism inside one axis: chunk sums/counts
 /// and final offset writes are parallel, while the chunk prefix is serial.
 pub fn solve_axis_research_within_unit_parallel(input: &GridAlignAxisInput, threads: usize) -> Option<Vec<f32>> {
+    record_candidate_call();
     let scalars = scalars_from_input(input)?;
     let len = input.tracks.len();
     let threads = threads.max(1).min(len);

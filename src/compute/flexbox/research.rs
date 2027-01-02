@@ -11,6 +11,7 @@ use crate::style::{AlignContent, AlignItems, Contain, Dimension, Direction, Flex
 use crate::tree::{NodeId, OofCandidates};
 use crate::util::MaybeMath;
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec::Vec;
 
 /// The inputs to CSS Flexbox 9.7 flexible-length resolution for one flex line.
@@ -56,6 +57,22 @@ pub struct FlexItemOutput {
     pub target_main: f32,
     /// The item's resolved outer target main size.
     pub outer_target_main: f32,
+}
+
+static CANDIDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Reset the candidate-call counter used by the shared driver self-test.
+pub fn reset_candidate_calls() {
+    CANDIDATE_CALLS.store(0, Ordering::Relaxed);
+}
+
+/// Number of entries into candidate code since the last reset.
+pub fn candidate_calls() -> usize {
+    CANDIDATE_CALLS.load(Ordering::Relaxed)
+}
+
+fn record_candidate_call() {
+    CANDIDATE_CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
 thread_local! {
@@ -624,6 +641,7 @@ fn try_resolve_flexible_lengths_onepass_with_scratch(
     constants: &AlgoConstants,
     scratch: &mut SweepScratch,
 ) -> bool {
+    record_candidate_call();
     if !onepass_line_supported(line, constants) {
         return false;
     }

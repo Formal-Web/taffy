@@ -298,7 +298,8 @@ trees:
 ```
 research/
   README.md
-  check-stock.sh       # verifies stock src still matches fd161b1
+  check-stock.sh       # verifies stock src diff matches approved-stock.patch
+  approved-stock.patch # approved edits to existing upstream src files
   run-stage.sh         # model check + tests + driver result for one stage
   driver/
     mod.rs             # shared Stage trait, comparison, timing and result writer
@@ -309,13 +310,15 @@ research/
     MC_<Config>.tla
     MC_<Config>.cfg
     verify.sh          # runs the TLC configurations
-    results/           # driver result JSON files named by commit
+    results/           # generated driver result JSON files (gitignored)
 ```
 
 Stock functions keep their upstream `fd161b1` bodies; candidate selection lives
-in the caller behind a Cargo feature. Run `research/check-stock.sh` to check that
-every upstream line remains and every added source line belongs to a
-deterministic feature-gated call site or module declaration.
+in the caller behind a Cargo feature. Run `research/check-stock.sh` to require
+the current diff of existing upstream source files to match
+`research/approved-stock.patch` byte for byte, as well as the upstream-line and
+feature-gate checks. Changes to existing Taffy source files therefore require
+an explicit approved-patch update.
 
 One command runs the model check, the stage differential and Taffy suite, and
 the shared driver benchmark/result for a stage:
@@ -326,12 +329,20 @@ research/run-stage.sh flex --gpu
 ```
 
 The shared driver (`research/driver/mod.rs`) owns comparison and timing for
-every stage through the `Stage` trait: it compares candidate against stock,
-repeats the comparison with a deliberately altered candidate to confirm the
-comparison fails while stock is unchanged, and writes commit, model bounds,
-mismatches, coverage, timings and machine data under
-`research/<stage>/results/<commit>.json`. Pass a stage's feature to
-`layout_discovery_driver` directly to run only the comparison/timing part.
+every stage through the `Stage` trait. Each run compares the TLA+ model inputs,
+random inputs, captured Taffy inputs and explicit unsupported fallback inputs.
+It also counts entries into candidate code: stock must make zero candidate
+calls and a real candidate run must make at least one, so a baseline that calls
+the candidate fails. A deliberately altered candidate must fail the comparison
+while stock outputs stay unchanged.
+
+Timing uses Criterion and records stock, sequential CPU, parallel CPU with a
+persistent worker pool, and (with the stage's `--gpu` feature) GPU kernel and
+wall time, at each unit and batch size. Results are written to
+`research/<stage>/results/<commit>.json` with the current `HEAD` commit,
+corpus counts, call isolation, coverage, timings and machine data. Pass a
+stage's feature to `layout_discovery_driver` directly to run only the
+comparison/timing part.
 
 TLC runs use `tla2tools.jar` at the TLA+ Toolbox path by default; override with
 `TLA2TOOLS_JAR`, `TLC_WORKERS`, or `JAVA`. Each configuration runs in a

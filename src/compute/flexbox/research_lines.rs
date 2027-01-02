@@ -13,6 +13,7 @@ use crate::style_helpers::TaffyMaxContent;
 use crate::tree::{NodeId, OofCandidates};
 use crate::util::MaybeMath;
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec::Vec;
 
 /// Prepared inputs for collecting one flex container's items into lines.
@@ -63,6 +64,22 @@ pub(crate) struct GpuFlexLinesFields {
     pub(crate) mode_code: f32,
     pub(crate) limit: f32,
     pub(crate) gap: f32,
+}
+
+static CANDIDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Reset the candidate-call counter used by the shared driver self-test.
+pub fn reset_candidate_calls() {
+    CANDIDATE_CALLS.store(0, Ordering::Relaxed);
+}
+
+/// Number of entries into candidate code since the last reset.
+pub fn candidate_calls() -> usize {
+    CANDIDATE_CALLS.load(Ordering::Relaxed)
+}
+
+fn record_candidate_call() {
+    CANDIDATE_CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
 thread_local! {
@@ -280,6 +297,7 @@ fn size_with_main<T: Copy + Default>(dir: FlexDirection, main: T) -> Size<T> {
 /// Compute line lengths with the resolved mode using the same accumulation
 /// order as the stock stage.
 fn line_counts_with_mode(input: &FlexLinesContainerInput, mode: LineBreakMode) -> Vec<usize> {
+    record_candidate_call();
     let item_count = input.item_hypothetical_outer_main.len();
     match mode {
         LineBreakMode::SingleLine => vec![item_count],
@@ -313,6 +331,7 @@ fn line_counts_with_mode(input: &FlexLinesContainerInput, mode: LineBreakMode) -
 /// Run the candidate solver on one public container input, returning `None`
 /// when the input is outside the supported prepared domain.
 pub fn solve_container_research(input: &FlexLinesContainerInput) -> Option<FlexLinesOutput> {
+    record_candidate_call();
     let mode = line_break_mode(input)?;
     Some(FlexLinesOutput { line_item_counts: line_counts_with_mode(input, mode) })
 }
@@ -384,6 +403,7 @@ pub fn solve_container_research_items_parallel(
     input: &FlexLinesContainerInput,
     threads: usize,
 ) -> Option<FlexLinesOutput> {
+    record_candidate_call();
     let mode = line_break_mode(input)?;
     let item_count = input.item_hypothetical_outer_main.len();
     let threads = threads.max(1).min(item_count);

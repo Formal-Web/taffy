@@ -8,6 +8,7 @@ use super::super::types::GridTrack;
 use super::stretch_auto_tracks;
 use crate::style::{AvailableSpace, MaxTrackSizingFunction, MinTrackSizingFunction};
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec::Vec;
 
 /// The inputs to auto-track stretching for one grid axis.
@@ -28,6 +29,22 @@ pub struct GridStretchTrackInput {
     pub base_size: f32,
     /// Whether the track has an `auto` max track sizing function.
     pub is_auto: bool,
+}
+
+static CANDIDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Reset the candidate-call counter used by the shared driver self-test.
+pub fn reset_candidate_calls() {
+    CANDIDATE_CALLS.store(0, Ordering::Relaxed);
+}
+
+/// Number of entries into candidate code since the last reset.
+pub fn candidate_calls() -> usize {
+    CANDIDATE_CALLS.load(Ordering::Relaxed)
+}
+
+fn record_candidate_call() {
+    CANDIDATE_CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
 thread_local! {
@@ -135,6 +152,7 @@ fn tracks_supported(tracks: &[GridTrack], available_space: AvailableSpace, min_s
 }
 
 fn solve_tracks_research(tracks: &mut [GridTrack], available_space: AvailableSpace, min_size: Option<f32>) -> bool {
+    record_candidate_call();
     if !tracks_supported(tracks, available_space, min_size) {
         return false;
     }
@@ -193,6 +211,7 @@ pub fn solve_axis_stock(input: &GridStretchAxisInput) -> Vec<f32> {
 
 /// Run the candidate solver on one public input, returning `None` when unsupported.
 pub fn solve_axis_research(input: &GridStretchAxisInput) -> Option<Vec<f32>> {
+    record_candidate_call();
     if !input_supported(input) {
         return None;
     }
@@ -219,6 +238,7 @@ pub fn solve_axis_research(input: &GridStretchAxisInput) -> Option<Vec<f32>> {
 /// Run the candidate with CPU parallelism inside one axis: auto count and base
 /// sum collection and final track updates are chunked across threads.
 pub fn solve_axis_research_within_unit_parallel(input: &GridStretchAxisInput, threads: usize) -> Option<Vec<f32>> {
+    record_candidate_call();
     if !input_supported(input) {
         return None;
     }

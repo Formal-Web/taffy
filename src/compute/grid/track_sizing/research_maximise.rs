@@ -8,6 +8,7 @@ use super::maximise_tracks;
 use crate::style::AvailableSpace;
 use crate::util::sys::f32_min;
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec::Vec;
 
 /// Small constant matching the stock distribution threshold.
@@ -31,6 +32,22 @@ pub struct GridMaximiseTrackInput {
     pub growth_limit: f32,
     /// The track's resolved `fit-content()` limit (`f32::INFINITY` if none).
     pub fit_content_limit: f32,
+}
+
+static CANDIDATE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Reset the candidate-call counter used by the shared driver self-test.
+pub fn reset_candidate_calls() {
+    CANDIDATE_CALLS.store(0, Ordering::Relaxed);
+}
+
+/// Number of entries into candidate code since the last reset.
+pub fn candidate_calls() -> usize {
+    CANDIDATE_CALLS.load(Ordering::Relaxed)
+}
+
+fn record_candidate_call() {
+    CANDIDATE_CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
 thread_local! {
@@ -217,6 +234,7 @@ fn sweep_level(events: &mut [CapacityEvent], mut remaining: f32) -> f32 {
 }
 
 fn solve_input_research(input: &GridMaximiseAxisInput) -> Option<Vec<f32>> {
+    record_candidate_call();
     if !input_supported(input) {
         return None;
     }
@@ -274,6 +292,7 @@ fn solve_tracks_research_with_scratch(
     available_space: f32,
     scratch: &mut MaximiseScratch,
 ) -> bool {
+    record_candidate_call();
     if !tracks_supported(tracks, available_space) {
         return false;
     }
@@ -349,6 +368,7 @@ pub fn solve_axis_research(input: &GridMaximiseAxisInput) -> Option<Vec<f32>> {
 /// and final track updates are chunked across threads, while sorting and the
 /// level sweep stay serial.
 pub fn solve_axis_research_within_unit_parallel(input: &GridMaximiseAxisInput, threads: usize) -> Option<Vec<f32>> {
+    record_candidate_call();
     if !input_supported(input) {
         return None;
     }
