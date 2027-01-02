@@ -7,6 +7,7 @@
 //! grid maximize, grid flexible-track, grid stretch, grid align) run in one
 //! command submission and read back through one staging buffer, so transfer
 //! and submission costs are shared.
+#![allow(clippy::missing_docs_in_private_items, clippy::too_many_arguments, clippy::type_complexity)]
 
 use crate::compute::flex_base_research::{
     FlexBaseContainerInput, FlexBaseItemOutput, fast_path_fields, research_supported as flex_base_supported,
@@ -45,8 +46,6 @@ const GRID_WORKGROUP_SIZE: u32 = 64;
 const FLEX_PARALLEL_MIN_ITEMS: usize = 80;
 const FLEX_PARALLEL_MAX_ITEMS: usize = 128;
 const FLEX_LINES_WORKGROUP_SIZE: u32 = 64;
-const FLEX_LINES_PARALLEL_MIN_ITEMS: usize = usize::MAX;
-const FLEX_LINES_PARALLEL_MAX_ITEMS: usize = 256;
 const FLEX_CROSS_WORKGROUP_SIZE: u32 = 64;
 const FLEX_CROSS_PARALLEL_MIN_ITEMS: usize = 96;
 const FLEX_CROSS_PARALLEL_MAX_ITEMS: usize = 256;
@@ -106,7 +105,7 @@ impl ArenaBuilder {
             self.bytes.push(0);
         }
         let offset = self.bytes.len();
-        let size = (values.len() * std::mem::size_of::<f32>()).max(4);
+        let size = std::mem::size_of_val(values).max(4);
         self.bytes.resize(offset + size, 0);
         let encoded = f32s_to_bytes(values);
         self.bytes[offset..offset + encoded.len()].copy_from_slice(&encoded);
@@ -615,18 +614,13 @@ impl MixedWaveSolver {
 
         // The workgroup-per-container kernel measured slower at every size, so
         // flex line collection always uses the serial-per-container kernel.
-        let mut flex_lines_wg_indices = Vec::new();
+        let flex_lines_wg_indices: Vec<usize> = Vec::new();
         let mut flex_lines_serial_indices = Vec::new();
         for (index, input) in flex_lines_inputs.iter().enumerate() {
             if !flex_lines_supported(input) {
                 continue;
             }
-            let item_count = input.item_hypothetical_outer_main.len();
-            if (FLEX_LINES_PARALLEL_MIN_ITEMS..=FLEX_LINES_PARALLEL_MAX_ITEMS).contains(&item_count) {
-                flex_lines_wg_indices.push(index);
-            } else {
-                flex_lines_serial_indices.push(index);
-            }
+            flex_lines_serial_indices.push(index);
         }
         let flex_lines_wg_count = flex_lines_wg_indices.len();
         let flex_lines_serial_count = flex_lines_serial_indices.len();

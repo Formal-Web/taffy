@@ -4,6 +4,7 @@
 //! implementation and candidate solvers on identical inputs, back to back. The
 //! one-pass candidate implements the `FlexOnePass.tla` refinement for growing lines
 //! with no margins or gaps and flex grow factors >= 1; other lines fall back to stock.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use super::{AlgoConstants, FlexItem, FlexLine, resolve_flexible_lengths, sum_axis_gaps};
 use crate::geometry::{Point, Rect, Size};
@@ -463,7 +464,7 @@ fn onepass_line_supported(line: &FlexLine, constants: &AlgoConstants) -> bool {
         line.items.iter().map(|child| child.hypothetical_outer_size.main(dir)).sum::<f32>();
     let used_flex_factor =
         sum_axis_gaps(constants.gap.main(dir), line.items.len()) + total_hypothetical_outer_main_size;
-    if !(used_flex_factor < inner_main_size) || !used_flex_factor.is_finite() {
+    if !used_flex_factor.is_finite() || used_flex_factor >= inner_main_size {
         return false;
     }
 
@@ -532,7 +533,7 @@ fn collect_events(items: &[FlexItem], dir: FlexDirection, out: &mut [BreakpointE
         let lo = item.resolved_minimum_main_size;
         let hi = item.max_size.main(dir);
         initial_total += clamp_main(basis, item, dir);
-        let below_max_at_zero = hi.map_or(true, |hi_value| basis < hi_value);
+        let below_max_at_zero = hi.is_none_or(|hi_value| basis < hi_value);
         if basis >= lo && below_max_at_zero {
             initial_slope += grow;
             initial_active += 1;

@@ -1,6 +1,7 @@
 //! wgpu batch candidate for CSS Grid 1 §11.8 *Stretch auto Tracks* with a
 //! definite expansion target. Axes are packed into storage buffers and solved
 //! either serially per axis or with one 64-lane workgroup per axis.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use crate::compute::grid::grid_stretch_research::{GridStretchAxisInput, research_supported};
 use crate::compute::research_gpu::{GpuLab, bind_group_entry, f32s_to_bytes, storage_entry};

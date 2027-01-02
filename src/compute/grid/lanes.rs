@@ -5,6 +5,7 @@
 //! Shares the explicit-grid, track-sizing and item-positioning machinery of [`super::compute_grid_layout`].
 //!
 //! Current limitation: only first baselines are supported.
+#[cfg_attr(feature = "research-grid-align", allow(unused_imports))]
 use super::alignment::{align_and_position_item, align_tracks};
 use super::explicit_grid::{AutoRepeatStrategy, compute_explicit_grid_size_in_axis, initialize_grid_tracks};
 use super::placement::ItemPlacement;

@@ -74,7 +74,9 @@ while IFS= read -r line; do
                 continue
             fi
             if [[ $seen_in_block -eq 0 ]]; then
-                if [[ "$text" =~ ^[[:space:]]*\#\[cfg\(.*research- ]]; then
+                if [[ "$text" =~ ^[[:space:]]*\#\[cfg\(.*research- ]] \
+                    || [[ "$text" =~ ^[[:space:]]*\#\[cfg_attr\(.*research- ]]
+                then
                     seen_in_block=1
                 else
                     echo "FAIL  added line outside a feature-gated block: $text" >&2

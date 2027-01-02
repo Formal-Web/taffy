@@ -2,6 +2,7 @@
 //! sizing) with a definite available space. The public input/output types let
 //! tests and benchmarks run the stock stage and candidate solvers on identical
 //! inputs back to back. Lines outside the supported domain fall back to stock.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use super::super::types::{GridItem, GridTrack};
 use super::expand_flexible_tracks;

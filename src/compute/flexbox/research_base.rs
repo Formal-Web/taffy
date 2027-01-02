@@ -3,6 +3,7 @@
 //! domain: a definite used flex basis and a definite style minimum main size,
 //! so no child measurement is required. Items outside this domain fall back to
 //! the stock resolution path.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use super::{AlgoConstants, FlexItem, determine_flex_base_size};
 use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
@@ -126,16 +127,17 @@ fn base_measurement_needed(container: &FlexBaseContainerSizing, item: &FlexBaseI
 }
 
 fn style_for_base_item(item: &FlexBaseItemSizing) -> Style {
-    let mut style = Style::default();
-    style.box_sizing = BoxSizing::BorderBox;
-    style.flex_basis = match item.flex_basis {
-        FlexBasisPrepared::Definite(value) => Dimension::length(value),
-        FlexBasisPrepared::Measure(None) => Dimension::content(),
-        FlexBasisPrepared::Measure(Some(AvailableSpace::MinContent)) => Dimension::min_content(),
-        FlexBasisPrepared::Measure(Some(AvailableSpace::MaxContent)) => Dimension::max_content(),
-        FlexBasisPrepared::Measure(Some(AvailableSpace::Definite(value))) => Dimension::fit_content_px(value),
-    };
-    style
+    Style {
+        box_sizing: BoxSizing::BorderBox,
+        flex_basis: match item.flex_basis {
+            FlexBasisPrepared::Definite(value) => Dimension::length(value),
+            FlexBasisPrepared::Measure(None) => Dimension::content(),
+            FlexBasisPrepared::Measure(Some(AvailableSpace::MinContent)) => Dimension::min_content(),
+            FlexBasisPrepared::Measure(Some(AvailableSpace::MaxContent)) => Dimension::max_content(),
+            FlexBasisPrepared::Measure(Some(AvailableSpace::Definite(value))) => Dimension::fit_content_px(value),
+        },
+        ..Default::default()
+    }
 }
 
 fn base_constants(container: &FlexBaseContainerSizing) -> AlgoConstants {

@@ -229,6 +229,26 @@ jobs:
       - name: Check protected files
         run: research/check-protected.sh
 
+  research-loop:
+    name: "Research Loop"
+    runs-on: ubuntu-latest
+    env:
+      TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
+      TLC_WORKERS: "2"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install TLC
+        run: |
+          curl --fail --location --retry 3 \
+            --output "$TLA2TOOLS_JAR" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+      - name: Check every research stage
+        run: |
+          for stage in grid-maximise grid-fr grid-stretch grid-align flex flex-base flex-lines flex-cross; do
+            research/run-stage.sh "$stage" --check-only
+          done
+
   fmt:
     name: Rustfmt
     runs-on: ubuntu-latest
@@ -249,7 +269,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy --workspace --all-features --lib --examples -- -D warnings
 
   # Run rustdoc with the `docsrs` cfg to ensure that the documentation is compatible with docs.rs.
   # This enables the doc_auto_cfg feature, which requires the nightly toolchain.

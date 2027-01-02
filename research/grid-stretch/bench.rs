@@ -79,7 +79,7 @@ fn random_grid_tree(rng: &mut Rng, mode: usize) -> (TaffyTree<()>, NodeId) {
     let columns: Vec<_> = (0..column_count).map(|_| grid_track_component(rng)).collect();
     let rows: Vec<_> = (0..row_count).map(|_| grid_track_component(rng)).collect();
     let (size, min_size) = match mode {
-        0 | 1 | 2 => (
+        0..=2 => (
             Size { width: length(rng.range(100.0, 900.0)), height: length(rng.range(100.0, 700.0)) },
             Size { width: auto(), height: auto() },
         ),
@@ -457,7 +457,7 @@ fn main() {
     let captured = capture_taffy_workload();
     let supported_count = captured.iter().filter(|line| research_supported(line)).count();
     let track_count: usize = captured.iter().map(|line| line.tracks.len()).sum();
-    let mut histogram = vec![0usize; 16];
+    let mut histogram = [0usize; 16];
     for line in &captured {
         let index = line.tracks.len().min(15);
         histogram[index] += 1;

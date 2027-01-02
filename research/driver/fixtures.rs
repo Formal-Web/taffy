@@ -54,28 +54,30 @@ pub fn layout_fixtures(groups: &[&str], limit_per_group: usize, mut on_layout: i
     for group in groups {
         let dir = xml_dir.join(group);
         let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .map(|entries| {
-                entries
-                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                    .filter(|path| path.extension().is_some_and(|ext| ext == "xml"))
-                    .collect()
+            .unwrap_or_else(|error| panic!("failed to read XML fixture group {}: {error}", dir.display()))
+            .map(|entry| {
+                entry
+                    .unwrap_or_else(|error| {
+                        panic!("failed to read entry in XML fixture group {}: {error}", dir.display())
+                    })
+                    .path()
             })
-            .unwrap_or_default();
+            .filter(|path| path.extension().is_some_and(|ext| ext == "xml"))
+            .collect();
         files.sort();
         for path in files.into_iter().take(limit_per_group) {
-            let Ok(raw_xml) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(document) = Document::parse(&raw_xml) else {
-                continue;
-            };
+            let raw_xml = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("failed to read XML fixture {}: {error}", path.display()));
+            let document = Document::parse(&raw_xml)
+                .unwrap_or_else(|error| panic!("failed to parse XML fixture {}: {error}", path.display()));
             let root = document.root_element();
-            let Some(input) = root.children().find(|node| node.has_tag_name("input")) else {
-                continue;
-            };
-            let Some(input_root) = input.first_element_child() else {
-                continue;
-            };
+            let input = root
+                .children()
+                .find(|node| node.has_tag_name("input"))
+                .unwrap_or_else(|| panic!("XML fixture {} has no input element", path.display()));
+            let input_root = input
+                .first_element_child()
+                .unwrap_or_else(|| panic!("XML fixture {} has no input root", path.display()));
             let available_space = root
                 .children()
                 .find(|node| node.has_tag_name("viewport"))
@@ -86,7 +88,8 @@ pub fn layout_fixtures(groups: &[&str], limit_per_group: usize, mut on_layout: i
                 .unwrap_or(Size::MAX_CONTENT);
             let mut tree = TaffyTree::<TestNodeContext>::new();
             let root_node = construct_tree(input_root, &mut tree);
-            let _ = tree.compute_layout_with_measure(root_node, available_space, test_measure_function);
+            tree.compute_layout_with_measure(root_node, available_space, test_measure_function)
+                .unwrap_or_else(|error| panic!("failed to lay out XML fixture {}: {error:?}", path.display()));
             on_layout();
         }
     }

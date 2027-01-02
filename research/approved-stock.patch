@@ -129,10 +129,18 @@ index 6a04d400..11f09d33 100644
  /// justify-content (columns) property. This only does anything if the size of the
  /// grid is not equal to the size of the grid container in the axis being aligned.
 diff --git a/src/compute/grid/lanes.rs b/src/compute/grid/lanes.rs
-index 70150369..173ddae4 100644
+index 70150369..d4ad2d0e 100644
 --- a/src/compute/grid/lanes.rs
 +++ b/src/compute/grid/lanes.rs
-@@ -1509,6 +1509,19 @@ pub fn compute_grid_lanes_layout<Tree: LayoutGridContainer>(
+@@ -5,6 +5,7 @@
+ //! Shares the explicit-grid, track-sizing and item-positioning machinery of [`super::compute_grid_layout`].
+ //!
+ //! Current limitation: only first baselines are supported.
++#[cfg_attr(feature = "research-grid-align", allow(unused_imports))]
+ use super::alignment::{align_and_position_item, align_tracks};
+ use super::explicit_grid::{AutoRepeatStrategy, compute_explicit_grid_size_in_axis, initialize_grid_tracks};
+ use super::placement::ItemPlacement;
+@@ -1509,6 +1510,19 @@ pub fn compute_grid_lanes_layout<Tree: LayoutGridContainer>(
      // aligned before the items are measured against their grid areas.
      let inline_size_without_scrollbar = f32_max(grid_axis_border_box - padding_border_size.width, 0.0);
      let inline_scrollbar_gutter_for_alignment = f32_min(scrollbar_gutter.x, inline_size_without_scrollbar);

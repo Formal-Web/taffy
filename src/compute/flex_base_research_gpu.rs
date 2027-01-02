@@ -2,6 +2,7 @@
 //! fully-definite prepared domain (definite used flex basis and definite style
 //! minimum main size). Containers are flattened into item buffers and solved
 //! either one invocation per item or one workgroup per container.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use crate::compute::flex_base_research::{
     FlexBaseContainerInput, FlexBaseItemOutput, fast_path_fields, research_supported,
@@ -10,7 +11,6 @@ use crate::compute::research_gpu::{GpuLab, bind_group_entry, f32s_to_bytes, stor
 use std::vec::Vec;
 
 const WORKGROUP_SIZE: u32 = 64;
-const PARALLEL_MIN_ITEMS: usize = usize::MAX;
 
 const SERIAL_SHADER: &str = r#"
 @group(0) @binding(0) var<storage, read> items: array<f32>;
@@ -209,9 +209,8 @@ impl GpuFlexBaseSolver {
         let mut workgroup_indices = Vec::new();
         let mut serial_indices = Vec::new();
         for &index in &supported_indices {
-            let item_count = inputs[index].items.len();
             let use_workgroup = match kernel {
-                GpuFlexBaseKernel::Auto => item_count >= PARALLEL_MIN_ITEMS,
+                GpuFlexBaseKernel::Auto => false,
                 GpuFlexBaseKernel::SerialPerItem => false,
                 GpuFlexBaseKernel::WorkgroupPerContainer => true,
             };

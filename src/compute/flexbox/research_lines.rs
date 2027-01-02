@@ -3,6 +3,7 @@
 //! Items are already measured, so the stage only resolves the effective line
 //! break constraint and partitions the items into contiguous lines. Inputs
 //! outside the finite prepared domain fall back to the stock stage.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use super::{AlgoConstants, FlexItem, FlexLine, collect_flex_lines};
 use crate::geometry::{Point, Rect, Size};
@@ -316,15 +317,13 @@ fn line_counts_with_mode(input: &FlexLinesContainerInput, mode: LineBreakMode) -
             while start < item_count {
                 let mut line_length = 0.0f32;
                 let mut end = item_count;
-                let mut index_in_line = 0usize;
                 for (offset, &size) in sizes[start..].iter().enumerate() {
-                    let gap_contribution = if index_in_line == 0 { 0.0 } else { gap };
+                    let gap_contribution = if offset == 0 { 0.0 } else { gap };
                     line_length += size + gap_contribution;
-                    if line_length > limit && index_in_line != 0 {
+                    if line_length > limit && offset != 0 {
                         end = start + offset;
                         break;
                     }
-                    index_in_line += 1;
                 }
                 counts.push(end - start);
                 start = end;

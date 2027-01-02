@@ -1,5 +1,6 @@
 //! Shared GPU research lab: headless device creation, buffer marshalling,
 //! timestamp-query timing, and wgpu bind-group helpers used by GPU subjects.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use std::sync::mpsc;
 use std::vec::Vec;

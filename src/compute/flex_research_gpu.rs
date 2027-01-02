@@ -3,6 +3,7 @@
 //! One invocation per flex line runs the same one-pass breakpoint solver as the
 //! CPU candidate (`flex_research::solve_line_onepass`), with lines dispatched in
 //! parallel across the GPU.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use crate::compute::flexbox::research::{FlexItemOutput, FlexLineInput, onepass_supported};
 use crate::compute::research_gpu::{GpuLab, bind_group_entry, f32s_to_bytes, storage_entry};
@@ -673,7 +674,7 @@ impl GpuFlexSolver {
         for &index in &supported_indices {
             let item_count = inputs[index].items.len();
             let use_workgroup = match kernel {
-                GpuFlexKernel::Auto => item_count >= PARALLEL_MIN_ITEMS && item_count <= PARALLEL_MAX_ITEMS,
+                GpuFlexKernel::Auto => (PARALLEL_MIN_ITEMS..=PARALLEL_MAX_ITEMS).contains(&item_count),
                 GpuFlexKernel::SerialPerLine => false,
                 GpuFlexKernel::WorkgroupPerLine => item_count <= PARALLEL_MAX_ITEMS,
             };

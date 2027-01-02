@@ -11,11 +11,16 @@ use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::marker::PhantomData;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+static EMPTY_CLOCK_SINK: AtomicUsize = AtomicUsize::new(0);
+
 /// One GPU solve invocation: outputs plus optional kernel-only nanoseconds.
 pub type GpuSolverFn<Input, Output> = Box<dyn FnMut(&[Input]) -> (Vec<Option<Output>>, Option<f64>)>;
+/// GPU solver construction result.
+pub type GpuSolverResult<Input, Output> = Result<Option<GpuSolverFn<Input, Output>>, String>;
 
 /// Stock adapter: prepares stock arguments and calls Taffy's stock function.
 pub trait StockAdapter {
@@ -67,12 +72,15 @@ pub trait CandidateAdapter {
     fn prepare(inputs: &[Self::Input]) -> Self::Prepared;
     /// Call the candidate kernel/stage over the prepared batch.
     fn run(prepared: &mut Self::Prepared);
+    /// Reset mutable stage outputs while retaining prepared arguments.
+    fn reset(prepared: &mut Self::Prepared);
     /// Extract candidate outputs after `run` (`None` means stock fallback).
     fn collect(prepared: &Self::Prepared) -> Vec<Option<Self::Output>>;
-    /// Candidate execution over one worker chunk (prepared outside the clock).
-    fn chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>>;
-    fn gpu_solver() -> Option<GpuSolverFn<Self::Input, Self::Output>> {
-        None
+    /// Extract every dispatch output, including stock fallbacks.
+    fn collect_dispatch(prepared: &Self::Prepared) -> Vec<Self::Output>;
+    const GPU_REQUIRED: bool = false;
+    fn gpu_solver() -> GpuSolverResult<Self::Input, Self::Output> {
+        Ok(None)
     }
     fn supported(input: &Self::Input) -> bool;
     fn measure(output: &Self::Output) -> Vec<f64>;
@@ -108,9 +116,11 @@ pub trait Stage {
     fn collect_stock(prepared: &Self::StockPrepared) -> Vec<Self::Output>;
     fn prepare_candidate(inputs: &[Self::Input]) -> Self::CandidatePrepared;
     fn run_candidate(prepared: &mut Self::CandidatePrepared);
+    fn reset_candidate(prepared: &mut Self::CandidatePrepared);
     fn collect_candidate(prepared: &Self::CandidatePrepared) -> Vec<Option<Self::Output>>;
-    fn parallel_chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>>;
-    fn gpu_solver() -> Option<GpuSolverFn<Self::Input, Self::Output>>;
+    fn collect_candidate_dispatch(prepared: &Self::CandidatePrepared) -> Vec<Self::Output>;
+    fn gpu_solver() -> GpuSolverResult<Self::Input, Self::Output>;
+    fn gpu_required() -> bool;
     fn supported(input: &Self::Input) -> bool;
     fn measure(output: &Self::Output) -> Vec<f64>;
     fn distort(output: &mut Self::Output);
@@ -165,14 +175,20 @@ where
     fn run_candidate(prepared: &mut Self::CandidatePrepared) {
         Ca::run(prepared);
     }
+    fn reset_candidate(prepared: &mut Self::CandidatePrepared) {
+        Ca::reset(prepared);
+    }
     fn collect_candidate(prepared: &Self::CandidatePrepared) -> Vec<Option<Self::Output>> {
         Ca::collect(prepared)
     }
-    fn parallel_chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>> {
-        Ca::chunk(inputs)
+    fn collect_candidate_dispatch(prepared: &Self::CandidatePrepared) -> Vec<Self::Output> {
+        Ca::collect_dispatch(prepared)
     }
-    fn gpu_solver() -> Option<GpuSolverFn<Self::Input, Self::Output>> {
+    fn gpu_solver() -> GpuSolverResult<Self::Input, Self::Output> {
         Ca::gpu_solver()
+    }
+    fn gpu_required() -> bool {
+        Ca::GPU_REQUIRED
     }
     fn supported(input: &Self::Input) -> bool {
         Ca::supported(input)
@@ -248,7 +264,8 @@ impl CapturedStats {
 /// Timing summary for one unit/batch shape.
 #[derive(Clone, Debug)]
 pub struct Timing {
-    pub unit_size: usize,
+    pub corpus: String,
+    pub unit_size: Option<usize>,
     pub batch_size: usize,
     pub threads: usize,
     pub stock_ns: f64,
@@ -268,6 +285,7 @@ pub struct Timing {
     pub gpu_kernel_spread_ns: Option<f64>,
     pub gpu_wall_ns: Option<f64>,
     pub gpu_wall_spread_ns: Option<f64>,
+    pub gpu_overhead_ns: Option<f64>,
     pub gpu_reliable: bool,
     pub gpu_ratio: Option<f64>,
     pub gpu_faster: bool,
@@ -286,12 +304,14 @@ pub struct StageResult {
     pub corpus_captured: Comparison,
     pub corpus_unsupported: Comparison,
     pub captured_stats: CapturedStats,
+    pub captured_supported: usize,
     pub altered_rejected: bool,
     pub stock_unchanged: bool,
     pub stock_candidate_calls: usize,
     pub candidate_calls: usize,
     pub call_isolation_passed: bool,
     pub timings: Vec<Timing>,
+    pub gpu_required: bool,
     pub gpu_available: bool,
     pub gpu_checked: usize,
     pub gpu_mismatches: usize,
@@ -343,40 +363,63 @@ fn candidate_batch<S: Stage>(inputs: &[S::Input]) -> Vec<Option<S::Output>> {
     S::collect_candidate(&prepared)
 }
 
+fn candidate_dispatch_batch<S: Stage>(inputs: &[S::Input]) -> Vec<S::Output> {
+    let mut prepared = S::prepare_candidate(inputs);
+    S::run_candidate(&mut prepared);
+    S::collect_candidate_dispatch(&prepared)
+}
+
 fn compare_batch<S: Stage>(inputs: &[S::Input]) -> Comparison {
     let expected: Vec<Vec<f64>> = inputs.iter().map(|input| S::measure(&stock_one::<S>(input))).collect();
     let candidates = candidate_batch::<S>(inputs);
+    let dispatch = candidate_dispatch_batch::<S>(inputs);
+    assert_eq!(candidates.len(), inputs.len(), "{} candidate selection shape does not match the input batch", S::NAME);
+    assert_eq!(dispatch.len(), inputs.len(), "{} candidate dispatch shape does not match the input batch", S::NAME);
     let mut comparison = Comparison::default();
-    for (index, (input, expected_values)) in inputs.iter().zip(expected.iter()).enumerate() {
-        match candidates.get(index).and_then(|output| output.as_ref()) {
-            Some(output) => {
-                if S::supported(input) {
-                    comparison.supported += 1;
-                    compare_measured(&S::measure(output), expected_values, S::tolerance(), &mut comparison);
-                } else {
-                    comparison.mismatches += 1;
-                    comparison.checked += 1;
-                }
+    for ((input, expected_values), (candidate, dispatch_output)) in
+        inputs.iter().zip(expected.iter()).zip(candidates.iter().zip(dispatch.iter()))
+    {
+        let supported = S::supported(input);
+        if supported {
+            comparison.supported += 1;
+            if candidate.is_none() {
+                comparison.mismatches += 1;
             }
-            None => {
-                if S::supported(input) {
-                    comparison.mismatches += 1;
-                } else {
-                    comparison.unsupported += 1;
-                }
-                comparison.checked += 1;
+        } else {
+            comparison.unsupported += 1;
+            if candidate.is_some() {
+                comparison.mismatches += 1;
             }
         }
+        if let Some(candidate_output) = candidate.as_ref() {
+            compare_measured(&S::measure(candidate_output), expected_values, S::tolerance(), &mut comparison);
+        } else if supported {
+            comparison.checked += 1;
+        }
+        compare_measured(
+            &S::measure(dispatch_output),
+            expected_values,
+            if supported { S::tolerance() } else { 0.0 },
+            &mut comparison,
+        );
     }
+    comparison.checked = inputs.len();
     comparison
 }
 
 fn criterion_estimate(id: &str) -> f64 {
     let criterion_id = id.replace('/', "_");
     let path = PathBuf::from("target").join("criterion").join(criterion_id).join("new/estimates.json");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
-    value.pointer("/median/point_estimate").and_then(|value| value.as_f64()).unwrap_or(0.0)
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("failed to read Criterion estimate {}: {error}", path.display()));
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("failed to parse Criterion estimate {}: {error}", path.display()));
+    let estimate = value
+        .pointer("/median/point_estimate")
+        .and_then(|value| value.as_f64())
+        .unwrap_or_else(|| panic!("Criterion estimate {} is missing median/point_estimate", path.display()));
+    assert!(estimate.is_finite() && estimate > 0.0, "Criterion estimate {} is not positive", path.display());
+    estimate
 }
 
 fn criterion_prepared<S: Stage, P>(
@@ -439,7 +482,7 @@ fn repeated_empty<S: Stage>(criterion: &mut Criterion, id: &str, inputs: &[S::In
             inputs,
             S::prepare_stock,
             |_prepared| {
-                black_box(inputs.len());
+                EMPTY_CLOCK_SINK.fetch_add(black_box(inputs.len()), Ordering::Relaxed);
             },
         ));
     }
@@ -453,24 +496,30 @@ fn repeated_parallel<S: Stage>(criterion: &mut Criterion, id: &str, inputs: &[S:
         return repeated_candidate::<S>(criterion, id, inputs);
     }
     let chunk_size = inputs.len().div_ceil(threads);
-    let base_chunks: Vec<Vec<S::Input>> = inputs.chunks(chunk_size).map(|chunk| chunk.to_vec()).collect();
-    let worker_count = base_chunks.len();
+    let chunks: Vec<Vec<S::Input>> = inputs.chunks(chunk_size).map(|chunk| chunk.to_vec()).collect();
+    let worker_count = chunks.len();
     std::thread::scope(|scope| {
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let mut senders = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            let (chunk_tx, chunk_rx) = mpsc::channel::<Vec<S::Input>>();
-            senders.push(chunk_tx);
+        for chunk in chunks {
+            let (command_tx, command_rx) = mpsc::channel::<ParallelCommand>();
+            senders.push(command_tx);
             let ready_tx = ready_tx.clone();
             let done_tx = done_tx.clone();
             scope.spawn(move || {
+                let mut prepared = S::prepare_candidate(&chunk);
                 if ready_tx.send(()).is_err() {
                     return;
                 }
-                while let Ok(chunk) = chunk_rx.recv() {
-                    let outputs = S::parallel_chunk(&chunk);
-                    black_box(outputs);
+                while let Ok(command) = command_rx.recv() {
+                    match command {
+                        ParallelCommand::Reset => S::reset_candidate(&mut prepared),
+                        ParallelCommand::Run => {
+                            S::run_candidate(&mut prepared);
+                            black_box(&prepared);
+                        }
+                    }
                     if done_tx.send(()).is_err() {
                         return;
                     }
@@ -487,10 +536,17 @@ fn repeated_parallel<S: Stage>(criterion: &mut Criterion, id: &str, inputs: &[S:
             let bench_id = format!("{id}_r{repeat}");
             criterion.bench_function(&bench_id, |bencher| {
                 bencher.iter_batched_ref(
-                    || base_chunks.clone(),
-                    |chunks| {
-                        for (sender, chunk) in senders.iter().zip(chunks.drain(..)) {
-                            sender.send(chunk).expect("parallel worker chunk");
+                    || {
+                        for sender in &senders {
+                            sender.send(ParallelCommand::Reset).expect("parallel worker reset");
+                        }
+                        for _ in 0..worker_count {
+                            done_rx.recv().expect("parallel worker done");
+                        }
+                    },
+                    |()| {
+                        for sender in &senders {
+                            sender.send(ParallelCommand::Run).expect("parallel worker run");
                         }
                         for _ in 0..worker_count {
                             done_rx.recv().expect("parallel worker done");
@@ -501,6 +557,12 @@ fn repeated_parallel<S: Stage>(criterion: &mut Criterion, id: &str, inputs: &[S:
             });
             samples.push(criterion_estimate(&bench_id));
         }
+
+        #[derive(Clone, Copy)]
+        enum ParallelCommand {
+            Reset,
+            Run,
+        }
         drop(senders);
         let spread =
             samples.iter().copied().fold(f64::MIN, f64::max) - samples.iter().copied().fold(f64::MAX, f64::min);
@@ -509,21 +571,26 @@ fn repeated_parallel<S: Stage>(criterion: &mut Criterion, id: &str, inputs: &[S:
     })
 }
 
-fn git_output(args: &[&str]) -> Option<String> {
-    std::process::Command::new("git")
+fn git_output(args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
         .args(args)
         .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_else(|error| panic!("failed to run git {}: {error}", args.join(" ")));
+    assert!(
+        output.status.success(),
+        "git {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
 fn git_commit() -> String {
-    git_output(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string())
+    git_output(&["rev-parse", "HEAD"])
 }
 
 fn working_tree_dirty() -> bool {
-    git_output(&["status", "--porcelain"]).is_some_and(|status| !status.is_empty())
+    !git_output(&["status", "--porcelain"]).is_empty()
 }
 
 fn json_escape(value: &str) -> String {
@@ -554,6 +621,165 @@ fn option_f64(value: Option<f64>, digits: usize) -> String {
     value.map(|v| format!("{v:.digits$}")).unwrap_or_else(|| "null".to_string())
 }
 
+fn option_usize(value: Option<usize>) -> String {
+    value.map(|value| value.to_string()).unwrap_or_else(|| "null".to_string())
+}
+
+fn benchmark_batch<S: Stage>(
+    criterion: &mut Criterion,
+    gpu: &mut Option<GpuSolverFn<S::Input, S::Output>>,
+    corpus: &str,
+    unit_size: Option<usize>,
+    inputs: &[S::Input],
+    cores: usize,
+    benchmark_gpu: bool,
+) -> Timing {
+    assert!(!inputs.is_empty(), "{} benchmark corpus {corpus} is empty", S::NAME);
+    let batch_size = inputs.len();
+    let threads = cores.max(1).min(batch_size);
+    let shape = unit_size.map(|size| format!("u{size}")).unwrap_or_else(|| "v".to_string());
+    let corpus_id = match corpus {
+        "synthetic" => "s",
+        "captured-supported" => "cs",
+        "captured-mixed" => "cm",
+        other => other,
+    };
+    let label = format!("r/{}/{corpus_id}/{shape}/b{batch_size}", S::NAME);
+    assert!(label.replace('/', "_").len() < 45, "benchmark label is too long for Criterion: {label}");
+    let (stock_total, stock_spread) = repeated_stock::<S>(criterion, &format!("{label}/stock"), inputs);
+    let (candidate_total, candidate_spread) = repeated_candidate::<S>(criterion, &format!("{label}/seq"), inputs);
+    let (parallel_total, parallel_spread) = repeated_parallel::<S>(criterion, &format!("{label}/par"), inputs, threads);
+    let empty_total = repeated_empty::<S>(criterion, &format!("{label}/empty"), inputs);
+    let stock_ns = stock_total / batch_size as f64;
+    let candidate_ns = candidate_total / batch_size as f64;
+    let parallel_ns = parallel_total / batch_size as f64;
+    let empty_ns = empty_total / batch_size as f64;
+    let reliable = stock_ns > 0.0 && empty_ns < 0.05 * stock_ns;
+    let (ratio, parallel_ratio, spread_ratio, faster, parallel_faster) = if reliable {
+        let ratio = stock_ns / candidate_ns;
+        let parallel_ratio = stock_ns / parallel_ns;
+        let relative_spread = stock_spread / stock_total + candidate_spread / candidate_total;
+        let parallel_relative_spread = stock_spread / stock_total + parallel_spread / parallel_total;
+        (
+            Some(ratio),
+            Some(parallel_ratio),
+            Some(relative_spread),
+            ratio > 1.0 + relative_spread,
+            parallel_ratio > 1.0 + parallel_relative_spread,
+        )
+    } else {
+        (None, None, None, false, false)
+    };
+
+    let (
+        gpu_kernel_ns,
+        gpu_kernel_spread_ns,
+        gpu_wall_ns,
+        gpu_wall_spread_ns,
+        gpu_overhead_ns,
+        gpu_reliable,
+        gpu_ratio,
+        gpu_faster,
+    ) = if benchmark_gpu {
+        let solver = gpu.as_mut().unwrap_or_else(|| panic!("{}: GPU solver disappeared", S::NAME));
+        let mut kernel_samples = Vec::new();
+        for _ in 0..5 {
+            let (outputs, kernel_ns) = solver(inputs);
+            assert_eq!(outputs.len(), inputs.len(), "{} GPU output shape does not match the batch", S::NAME);
+            assert!(
+                outputs.iter().all(Option::is_some),
+                "{} GPU benchmark batch contained unsupported inputs",
+                S::NAME
+            );
+            if let Some(ns) = kernel_ns {
+                kernel_samples.push(ns);
+            }
+        }
+        let gpu_kernel = if kernel_samples.is_empty() {
+            assert!(!S::gpu_required(), "{} GPU benchmark has no timestamp-query samples", S::NAME);
+            None
+        } else {
+            let spread = kernel_samples.iter().copied().fold(f64::MIN, f64::max)
+                - kernel_samples.iter().copied().fold(f64::MAX, f64::min);
+            kernel_samples.sort_by(f64::total_cmp);
+            Some((kernel_samples[kernel_samples.len() / 2], spread))
+        };
+        let mut wall_samples = Vec::new();
+        for repeat in 0..3 {
+            let wall_id = format!("{label}/gpu_r{repeat}");
+            criterion.bench_function(&wall_id, |bencher| {
+                bencher.iter_batched(
+                    || (),
+                    |()| {
+                        black_box(solver(inputs));
+                    },
+                    BatchSize::SmallInput,
+                );
+            });
+            wall_samples.push(criterion_estimate(&wall_id));
+        }
+        let wall_spread = wall_samples.iter().copied().fold(f64::MIN, f64::max)
+            - wall_samples.iter().copied().fold(f64::MAX, f64::min);
+        wall_samples.sort_by(f64::total_cmp);
+        let wall_total = wall_samples[wall_samples.len() / 2];
+        let gpu_rel = reliable
+            && gpu_kernel.is_some_and(|(kernel_total, _)| empty_ns * (batch_size as f64) < 0.05 * kernel_total);
+        let (kernel_ns, kernel_spread) =
+            gpu_kernel.map(|(total, spread)| (total / batch_size as f64, spread / batch_size as f64)).unzip();
+        let wall_ns = wall_total / batch_size as f64;
+        let overhead_ns = kernel_ns.map(|kernel| (wall_ns - kernel).max(0.0));
+        let (gpu_ratio, gpu_faster) = if gpu_rel {
+            let kernel_total = kernel_ns.unwrap_or(0.0) * batch_size as f64;
+            let ratio = stock_ns / kernel_ns.unwrap_or(f64::INFINITY);
+            let relative_spread = stock_spread / stock_total
+                + kernel_spread.unwrap_or(0.0) * batch_size as f64 / kernel_total.max(f64::MIN_POSITIVE);
+            (Some(ratio), ratio > 1.0 + relative_spread)
+        } else {
+            (None, false)
+        };
+        (
+            kernel_ns,
+            kernel_spread,
+            Some(wall_ns),
+            Some(wall_spread / batch_size as f64),
+            overhead_ns,
+            gpu_rel,
+            gpu_ratio,
+            gpu_faster,
+        )
+    } else {
+        (None, None, None, None, None, false, None, false)
+    };
+
+    Timing {
+        corpus: corpus.to_string(),
+        unit_size,
+        batch_size,
+        threads,
+        stock_ns,
+        stock_spread_ns: stock_spread / batch_size as f64,
+        candidate_ns,
+        candidate_spread_ns: candidate_spread / batch_size as f64,
+        parallel_ns,
+        parallel_spread_ns: parallel_spread / batch_size as f64,
+        empty_ns,
+        reliable,
+        ratio,
+        parallel_ratio,
+        spread_ratio,
+        faster,
+        parallel_faster,
+        gpu_kernel_ns,
+        gpu_kernel_spread_ns,
+        gpu_wall_ns,
+        gpu_wall_spread_ns,
+        gpu_overhead_ns,
+        gpu_reliable,
+        gpu_ratio,
+        gpu_faster,
+    }
+}
+
 /// Run the shared driver for one stage.
 pub fn run_stage<S: Stage>(mode: RunMode) {
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
@@ -562,10 +788,18 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
     let random_inputs = S::random_inputs();
     let captured_inputs = S::captured_inputs();
     let unsupported_inputs = S::unsupported_inputs();
-    if captured_inputs.is_empty() {
-        eprintln!("{}: captured input set is empty", S::NAME);
-        std::process::exit(1);
-    }
+    assert!(!model_inputs.is_empty(), "{}: TLA+ model input set is empty", S::NAME);
+    assert!(!random_inputs.is_empty(), "{}: random input set is empty", S::NAME);
+    assert!(!captured_inputs.is_empty(), "{}: captured input set is empty", S::NAME);
+    assert!(!unsupported_inputs.is_empty(), "{}: unsupported input set is empty", S::NAME);
+    let captured_supported_inputs: Vec<S::Input> =
+        captured_inputs.iter().filter(|input| S::supported(input)).cloned().collect();
+    assert!(!captured_supported_inputs.is_empty(), "{}: captured input set has no candidate-supported inputs", S::NAME);
+    assert!(
+        unsupported_inputs.iter().all(|input| !S::supported(input)),
+        "{}: unsupported corpus contains a supported input",
+        S::NAME
+    );
     let captured_stats = CapturedStats::from_inputs::<S>(&captured_inputs);
 
     let corpus_model = compare_batch::<S>(&model_inputs);
@@ -580,6 +814,7 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
     // Baseline self-test: count entries into candidate code.
     let supported_inputs: Vec<S::Input> =
         model_inputs.iter().chain(random_inputs.iter()).filter(|input| S::supported(input)).cloned().collect();
+    assert!(!supported_inputs.is_empty(), "{}: model/random corpora have no supported inputs", S::NAME);
     let mutation_inputs: Vec<S::Input> = supported_inputs.iter().take(8).cloned().collect();
 
     S::reset_candidate_calls();
@@ -611,32 +846,37 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
         before.len() == after.len() && before.iter().zip(after.iter()).all(|(a, b)| a.to_bits() == b.to_bits())
     });
 
-    let mut gpu = S::gpu_solver();
+    let gpu_required = S::gpu_required();
+    let mut gpu = S::gpu_solver().unwrap_or_else(|error| panic!("{}: failed to create GPU solver: {error}", S::NAME));
     let gpu_available = gpu.is_some();
+    assert!(!gpu_required || gpu_available, "{}: GPU feature is enabled but no GPU solver is available", S::NAME);
     let mut gpu_checked = 0usize;
     let mut gpu_mismatches = 0usize;
     if let Some(solver) = gpu.as_mut() {
-        for input in supported_inputs.iter().take(16) {
-            let (outputs, _) = solver(std::slice::from_ref(input));
-            let expected = S::measure(&stock_one::<S>(input));
-            gpu_checked += 1;
-            match outputs.first().and_then(|output| output.as_ref()) {
-                Some(output) => {
-                    let actual = S::measure(output);
-                    if actual.len() != expected.len()
-                        || actual.iter().zip(expected.iter()).any(|(a, e)| !values_equal(*a, *e, S::tolerance()))
-                    {
-                        gpu_mismatches += 1;
+        for corpus in [&model_inputs, &random_inputs, &captured_inputs] {
+            for input in corpus.iter().filter(|input| S::supported(input)).take(16) {
+                let (outputs, _) = solver(std::slice::from_ref(input));
+                let expected = S::measure(&stock_one::<S>(input));
+                gpu_checked += 1;
+                match outputs.first().and_then(|output| output.as_ref()) {
+                    Some(output) => {
+                        let actual = S::measure(output);
+                        if actual.len() != expected.len()
+                            || actual.iter().zip(expected.iter()).any(|(a, e)| !values_equal(*a, *e, S::tolerance()))
+                        {
+                            gpu_mismatches += 1;
+                        }
                     }
+                    None => gpu_mismatches += 1,
                 }
-                None => gpu_mismatches += 1,
             }
         }
     }
+    assert!(!gpu_available || gpu_checked > 0, "{}: GPU solver was not correctness-checked", S::NAME);
 
     if mode == RunMode::CompareOnly {
         println!(
-            "{}: checked {}, supported {}, unsupported {}, mismatches {}, stock->candidate calls {}, candidate calls {}, altered rejected {}, gpu mismatches {}, captured {}",
+            "{}: checked {}, supported {}, unsupported {}, mismatches {}, stock->candidate calls {}, candidate calls {}, altered rejected {}, gpu mismatches {}, captured {} ({} supported)",
             S::NAME,
             comparison.checked,
             comparison.supported,
@@ -646,7 +886,8 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
             candidate_calls,
             altered_rejected,
             gpu_mismatches,
-            captured_stats.count
+            captured_stats.count,
+            captured_supported_inputs.len()
         );
         if comparison.mismatches != 0 {
             eprintln!("{}: candidate mismatches stock", S::NAME);
@@ -687,127 +928,35 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
         for &batch_size in &batch_sizes {
             let batch: Vec<S::Input> =
                 (0..batch_size).map(|index| S::generate(unit_size, 0x1000 + index as u64)).collect();
-            let label = format!("layout-discovery/{}/u{}_b{}", S::NAME, unit_size, batch_size);
-            let (stock_total, stock_spread) = repeated_stock::<S>(&mut criterion, &format!("{label}/stock"), &batch);
-            let (candidate_total, candidate_spread) =
-                repeated_candidate::<S>(&mut criterion, &format!("{label}/candidate_seq"), &batch);
-            let (parallel_total, parallel_spread) =
-                repeated_parallel::<S>(&mut criterion, &format!("{label}/candidate_parallel"), &batch, cores);
-            let empty_total = repeated_empty::<S>(&mut criterion, &format!("{label}/empty"), &batch);
-            let stock_ns = stock_total / batch_size as f64;
-            let candidate_ns = candidate_total / batch_size as f64;
-            let parallel_ns = parallel_total / batch_size as f64;
-            let empty_ns = empty_total / batch_size as f64;
-            let reliable = stock_ns > 0.0 && empty_ns < 0.05 * stock_ns;
-            let (ratio, parallel_ratio, spread_ratio, faster, parallel_faster) = if reliable {
-                let ratio = stock_ns / candidate_ns;
-                let parallel_ratio = stock_ns / parallel_ns;
-                let relative_spread = stock_spread / stock_total + candidate_spread / candidate_total;
-                let parallel_relative_spread = stock_spread / stock_total + parallel_spread / parallel_total;
-                (
-                    Some(ratio),
-                    Some(parallel_ratio),
-                    Some(relative_spread),
-                    ratio > 1.0 + relative_spread,
-                    parallel_ratio > 1.0 + parallel_relative_spread,
-                )
-            } else {
-                (None, None, None, false, false)
-            };
-            let (
-                gpu_kernel_ns,
-                gpu_kernel_spread_ns,
-                gpu_wall_ns,
-                gpu_wall_spread_ns,
-                gpu_reliable,
-                gpu_ratio,
-                gpu_faster,
-            ) = if let Some(solver) = gpu.as_mut() {
-                let mut kernel_samples = Vec::new();
-                for _ in 0..5 {
-                    let (_, kernel_ns) = solver(&batch);
-                    if let Some(ns) = kernel_ns {
-                        kernel_samples.push(ns);
-                    }
-                }
-                let gpu_kernel = if kernel_samples.is_empty() {
-                    None
-                } else {
-                    let spread = kernel_samples.iter().copied().fold(f64::MIN, f64::max)
-                        - kernel_samples.iter().copied().fold(f64::MAX, f64::min);
-                    kernel_samples.sort_by(f64::total_cmp);
-                    Some((kernel_samples[kernel_samples.len() / 2], spread))
-                };
-                let mut wall_samples = Vec::new();
-                for repeat in 0..3 {
-                    let wall_id = format!("{label}/gpu_wall_r{repeat}");
-                    criterion.bench_function(&wall_id, |bencher| {
-                        bencher.iter_batched(
-                            || (),
-                            |()| {
-                                black_box(solver(&batch));
-                            },
-                            BatchSize::SmallInput,
-                        );
-                    });
-                    wall_samples.push(criterion_estimate(&wall_id));
-                }
-                let wall_spread = wall_samples.iter().copied().fold(f64::MIN, f64::max)
-                    - wall_samples.iter().copied().fold(f64::MAX, f64::min);
-                wall_samples.sort_by(f64::total_cmp);
-                let wall_total = wall_samples[wall_samples.len() / 2];
-                let gpu_rel = reliable
-                    && gpu_kernel.is_some_and(|(kernel_total, _)| empty_ns * (batch_size as f64) < 0.05 * kernel_total);
-                let (kernel_ns, kernel_spread) =
-                    gpu_kernel.map(|(total, spread)| (total / batch_size as f64, spread / batch_size as f64)).unzip();
-                let (gpu_ratio, gpu_faster) = if gpu_rel {
-                    let kernel_total = kernel_ns.unwrap_or(0.0) * batch_size as f64;
-                    let ratio = stock_ns / kernel_ns.unwrap_or(f64::INFINITY);
-                    let relative_spread = stock_spread / stock_total
-                        + kernel_spread.unwrap_or(0.0) * batch_size as f64 / kernel_total.max(f64::MIN_POSITIVE);
-                    (Some(ratio), ratio > 1.0 + relative_spread)
-                } else {
-                    (None, false)
-                };
-                (
-                    kernel_ns,
-                    kernel_spread,
-                    Some(wall_total / batch_size as f64),
-                    Some(wall_spread / batch_size as f64),
-                    gpu_rel,
-                    gpu_ratio,
-                    gpu_faster,
-                )
-            } else {
-                (None, None, None, None, false, None, false)
-            };
-            timings.push(Timing {
-                unit_size,
-                batch_size,
-                threads: cores,
-                stock_ns,
-                stock_spread_ns: stock_spread / batch_size as f64,
-                candidate_ns,
-                candidate_spread_ns: candidate_spread / batch_size as f64,
-                parallel_ns,
-                parallel_spread_ns: parallel_spread / batch_size as f64,
-                empty_ns,
-                reliable,
-                ratio,
-                parallel_ratio,
-                spread_ratio,
-                faster,
-                parallel_faster,
-                gpu_kernel_ns,
-                gpu_kernel_spread_ns,
-                gpu_wall_ns,
-                gpu_wall_spread_ns,
-                gpu_reliable,
-                gpu_ratio,
-                gpu_faster,
-            });
+            timings.push(benchmark_batch::<S>(
+                &mut criterion,
+                &mut gpu,
+                "synthetic",
+                Some(unit_size),
+                &batch,
+                cores,
+                gpu_available,
+            ));
         }
     }
+    timings.push(benchmark_batch::<S>(
+        &mut criterion,
+        &mut gpu,
+        "captured-supported",
+        None,
+        &captured_supported_inputs,
+        cores,
+        gpu_available,
+    ));
+    timings.push(benchmark_batch::<S>(
+        &mut criterion,
+        &mut gpu,
+        "captured-mixed",
+        None,
+        &captured_inputs,
+        cores,
+        false,
+    ));
 
     let result = StageResult {
         stage: S::NAME.to_string(),
@@ -820,12 +969,14 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
         corpus_captured,
         corpus_unsupported,
         captured_stats,
+        captured_supported: captured_supported_inputs.len(),
         altered_rejected,
         stock_unchanged,
         stock_candidate_calls,
         candidate_calls,
         call_isolation_passed,
         timings,
+        gpu_required,
         gpu_available,
         gpu_checked,
         gpu_mismatches,
@@ -836,8 +987,7 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
 
     let dir = PathBuf::from("research").join(S::NAME).join("results");
     if let Err(error) = std::fs::create_dir_all(&dir) {
-        eprintln!("failed to create result directory {}: {error}", dir.display());
-        return;
+        panic!("failed to create result directory {}: {error}", dir.display());
     }
     let path = dir.join(format!("{}.json", result.commit));
     let mut json = String::new();
@@ -859,8 +1009,9 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
         comparison_json(&result.corpus_random)
     ));
     json.push_str(&format!(
-        "    \"captured\": {{\"inputs\": {}, \"comparison\": {}, \"stats\": {}}},\n",
+        "    \"captured\": {{\"inputs\": {}, \"supported_inputs\": {}, \"comparison\": {}, \"stats\": {}}},\n",
         captured_inputs.len(),
+        result.captured_supported,
         comparison_json(&result.corpus_captured),
         captured_stats_json(&result.captured_stats)
     ));
@@ -883,14 +1034,15 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
         result.comparison.supported, result.comparison.unsupported, result.comparison.checked
     ));
     json.push_str(&format!(
-        "  \"gpu\": {{\"available\": {}, \"checked\": {}, \"mismatches\": {}}},\n",
-        result.gpu_available, result.gpu_checked, result.gpu_mismatches
+        "  \"gpu\": {{\"required\": {}, \"available\": {}, \"checked\": {}, \"mismatches\": {}}},\n",
+        result.gpu_required, result.gpu_available, result.gpu_checked, result.gpu_mismatches
     ));
     json.push_str("  \"timings\": [\n");
     for (index, timing) in result.timings.iter().enumerate() {
         json.push_str(&format!(
-            "    {{\"unit_size\": {}, \"batch_size\": {}, \"threads\": {}, \"stock_ns_per_unit\": {:.3}, \"stock_spread_ns\": {:.3}, \"candidate_ns_per_unit\": {:.3}, \"candidate_spread_ns\": {:.3}, \"parallel_ns_per_unit\": {:.3}, \"parallel_spread_ns\": {:.3}, \"empty_ns_per_unit\": {:.3}, \"reliable\": {}, \"ratio\": {}, \"parallel_ratio\": {}, \"spread_ratio\": {}, \"faster\": {}, \"parallel_faster\": {}, \"gpu_kernel_ns_per_unit\": {}, \"gpu_kernel_spread_ns\": {}, \"gpu_wall_ns_per_unit\": {}, \"gpu_wall_spread_ns\": {}, \"gpu_reliable\": {}, \"gpu_ratio\": {}, \"gpu_faster\": {}}}{}\n",
-            timing.unit_size,
+            "    {{\"corpus\": \"{}\", \"unit_size\": {}, \"batch_size\": {}, \"threads\": {}, \"stock_ns_per_unit\": {:.3}, \"stock_spread_ns\": {:.3}, \"candidate_ns_per_unit\": {:.3}, \"candidate_spread_ns\": {:.3}, \"parallel_ns_per_unit\": {:.3}, \"parallel_spread_ns\": {:.3}, \"empty_ns_per_unit\": {:.3}, \"reliable\": {}, \"ratio\": {}, \"parallel_ratio\": {}, \"spread_ratio\": {}, \"faster\": {}, \"parallel_faster\": {}, \"gpu_kernel_ns_per_unit\": {}, \"gpu_kernel_spread_ns\": {}, \"gpu_wall_ns_per_unit\": {}, \"gpu_wall_spread_ns\": {}, \"gpu_overhead_ns_per_unit\": {}, \"gpu_reliable\": {}, \"gpu_ratio\": {}, \"gpu_faster\": {}}}{}\n",
+            json_escape(&timing.corpus),
+            option_usize(timing.unit_size),
             timing.batch_size,
             timing.threads,
             timing.stock_ns,
@@ -910,6 +1062,7 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
             option_f64(timing.gpu_kernel_spread_ns, 3),
             option_f64(timing.gpu_wall_ns, 3),
             option_f64(timing.gpu_wall_spread_ns, 3),
+            option_f64(timing.gpu_overhead_ns, 3),
             timing.gpu_reliable,
             option_f64(timing.gpu_ratio, 4),
             timing.gpu_faster,
@@ -925,8 +1078,7 @@ pub fn run_stage<S: Stage>(mode: RunMode) {
     ));
     json.push_str("}\n");
     if let Err(error) = std::fs::write(&path, json) {
-        eprintln!("failed to write {}: {error}", path.display());
-        return;
+        panic!("failed to write {}: {error}", path.display());
     }
     println!(
         "{}: checked {}, supported {}, unsupported {}, mismatches {}, stock->candidate calls {}, candidate calls {}, altered rejected {}, gpu mismatches {}, captured {} ({}..{} units), dirty {}, result {}",

@@ -326,44 +326,66 @@ the current diff of existing upstream source files to match
 files require an explicit approved-patch update.
 
 One command runs every check for a stage in order and stops at the first
-failure: approved stock patch, TLA+ model check, Taffy suite with the candidate,
-candidate/stock comparison plus baseline call isolation, then Criterion
-benchmark and result writing:
+failure: generated protected-path manifest, approved stock patch, TLA+ model
+check, Taffy suites with stock and with the candidate, candidate/stock
+comparison (including stock fallback output) plus baseline call isolation, then
+Criterion benchmark and result writing:
 
 ```sh
 research/run-stage.sh grid-maximise
 research/run-stage.sh flex --gpu
 ```
 
+CI uses the same command without the hardware-sensitive benchmark:
+
+```sh
+research/run-stage.sh flex --check-only
+```
+
 The shared driver (`research/driver/mod.rs`) owns comparison, pass rules and
 timing. Each adapter prepares all stock arguments (styles, trees, flex items,
 grid tracks) and candidate arguments (flat arrays) outside the timed region.
-Criterion `iter_batched_ref` prepares a fresh copy per measured call, and the
-timed region holds only the stage call over the prepared batch. For each stage
-and size the driver also times the same loop with the stage call left out (the
-empty run); a measurement is accepted only when the empty run is under 5% of
-the stock time, otherwise it is marked unreliable and no ratio is reported.
-Measurements are repeated to record spread; a candidate is marked faster only
-when its gain exceeds that spread. GPU candidates use timestamp-query kernel
-time, and GPU/parallel results record the machine's cores, OS and architecture.
+Criterion `iter_batched_ref` prepares a fresh sequential batch per measured
+call. Across-unit CPU candidates use persistent workers whose chunk preparation
+and output reset happen outside the timed command; the timed region includes
+only dispatch and stage work. For each stage and shape the driver also times
+the same setup with the stage call left out (the empty run); a measurement is
+accepted only when the empty run is under 5% of the stock time, otherwise it
+is marked unreliable and no ratio is reported. Measurements are repeated to
+record spread; a candidate is marked faster only when its gain exceeds that
+spread. GPU candidates use timestamp-query kernel time and also record the wall
+time (including packing, transfer and readback) and their difference. A GPU
+feature must initialize a solver and provide timestamp samples or the run
+fails.
 
 Correctness corpora are the TLA+ model inputs, random `f32` inputs, inputs
 captured from Taffy's XML test fixtures, and explicit unsupported fallback
-inputs. A stage with an empty captured set fails the run, and the result file
-records captured input counts and unit-size histogram. Candidate code is
-instrumented with a call counter: stock must make zero candidate calls and the
-candidate must make at least one. The result file records the commit and
-whether the working tree had uncommitted changes.
+inputs. Fixture read, parse and layout failures are fatal. A stage with no
+captured inputs or no captured candidate-supported input fails the run, and
+the result records captured input counts, supported counts and the unit-size
+histogram. Benchmarking covers the generated domain, the captured supported
+subset, and the mixed captured corpus that exercises stock fallback; GPU rows
+are emitted only for fully-supported inputs. Candidate code is instrumented
+with a call counter: stock must make zero candidate calls and the candidate must
+make at least one. The result file records the commit and whether the working
+tree had uncommitted changes. Missing Criterion data or result-write failures
+fail the run rather than producing a partial result.
 
 Candidate adapters, candidates and their TLA+ refinements are agent-writable.
 The driver, run scripts, stock adapters, approved stock patch, reference model
-`.tla` files and pass rules are person-owned: `research/check-protected.sh`
-(also run in CI) flags any change to those paths for review.
+`.tla` files and pass rules are person-owned. `research/check-protected.sh`
+generates the exact protected-path manifest from fixed harness files plus every
+subject's verify script and MC model/configuration, checks its hashes, and is
+run both by CI and by every stage runner. Use
+`research/check-protected.sh --update` only when reviewing an intentional
+person-owned harness change.
 
 TLC runs use `tla2tools.jar` at the TLA+ Toolbox path by default; override with
 `TLA2TOOLS_JAR`, `TLC_WORKERS`, or `JAVA`. Each configuration runs in a
 temporary directory so TLC state files do not land in the repository; keep
-build/benchmark output under `target/` or a temporary directory.
+build/benchmark output under `target/` or a temporary directory. CI downloads a
+pinned TLC jar and runs all stage checks in `--check-only` mode. All-feature
+Clippy covers the library and research examples.
 
 ## Tooling pattern for a subject
 
@@ -416,73 +438,92 @@ Two practices from the flex round apply generally:
   workgroup-per-line GPU kernels before choosing a dispatch rule. Keep trying
   GPU parallel formulations even when a CPU candidate is ahead on convenience.
 
-## Coverage state and next task
+## Coverage checklist
 
-Existing subjects and infrastructure:
+This is the committed work queue. Start with **FLEX-05 — NEXT** and then proceed
+in work-queue order, unless a dependency forces a different order; **LAB-03**
+starts once enough stages exist for a real layout pipeline. Change `[ ]` to
+`[x]` and move **NEXT** only when the full workflow above has passed, the
+subject README records the measured result, and the new stage is included in
+the mixed wave where its dependencies permit. Record a measured dead end
+instead of deleting a candidate class from the matrix.
 
-- **Flex flexible lengths** (`research/flex`): CSS Flexbox 1 §9.7, features
-  `research-flex-onepass` and `research-flex-gpu`. Covers the flexible-length
-  stage only; other flexbox stages remain uncovered.
-- **Grid maximize tracks** (`research/grid-maximise`): CSS Grid 1 §11.6
-  definite-space `Maximize Tracks`, features `research-grid-maximise` and
-  `research-grid-maximise-gpu`. Covers only the definite-space track
-  maximisation stage and its equal distribution up to finite growth limits.
-- **Flex base-size resolution** (`research/flex-base`): CSS Flexbox 1 §9.2
-  definite prepared-domain `determine_flex_base_size`, features
-  `research-flex-base` and `research-flex-base-gpu`. Covers fully-definite
-  items (definite used flex basis and definite style min main size); other
-  items fall back to stock.
-- **Flex line collection** (`research/flex-lines`): CSS Flexbox 1 §9.3
-  `collect_flex_lines`, features `research-flex-lines` and
-  `research-flex-lines-gpu`. Covers prepared hypothetical outer main sizes and
-  mode resolution; balanced line collection stays stock.
-- **Flex cross sizes and baselines** (`research/flex-cross`): CSS Flexbox 1
-  §9.4 `determine_hypothetical_cross_size`, `calculate_children_base_lines`
-  and `calculate_cross_size`, features `research-flex-cross` and
-  `research-flex-cross-gpu`. Covers prepared child measurement results;
-  `fit-content(calc())` falls back to stock.
-- **Grid track alignment** (`research/grid-align`): CSS Grid 1 §12.8
-  `align_tracks`, features `research-grid-align` and `research-grid-align-gpu`.
-  Covers finite track-list offset distribution.
-- **Grid flexible-track expansion** (`research/grid-fr`): CSS Grid 1 §11.7
-  definite-space `Expand Flexible Tracks` / `Find the Size of an fr`, features
-  `research-grid-fr` and `research-grid-fr-gpu`. Covers only the definite fr
-  expansion stage; remaining grid track-sizing and layout stages are uncovered.
-- **Grid stretch auto tracks** (`research/grid-stretch`): CSS Grid 1 §11.8
-  `Stretch auto Tracks`, features `research-grid-stretch` and
-  `research-grid-stretch-gpu`. Covers the stretch stage for definite available
-  space and indefinite space with a definite min size.
-- **Shared GPU lab** (`src/compute/research_gpu.rs`): device, buffers,
-  timestamp timing, arena slice helpers, and reusable flex/grid pipeline
-  creation helpers.
-- **Mixed wave smoke test** (`research/wave`): combines the eight covered
-  stages in one ordered submission with shared arenas; checks stage outputs
-  against stock and reports loose performance shape, not end-to-end layout yet.
+### Infrastructure
 
-**Next task:** start a new subject for Flexbox cross-axis free space and
-alignment (`distribute_remaining_free_space` and
-`align_flex_items_along_cross_axis` in `src/compute/flexbox.rs`), with
-prepared line/item geometry after cross sizes and stock fallback outside the
-prepared domain. Add base/refinement TLA+ models, CPU/GPU candidate matrix
-(sequential, across-container parallel, within-container parallel, GPU
-serial/workgroup), differential tests, benchmarks, and
-`research/flex-cross-align/README.md`, then extend the mixed wave test to
-combine the new stage.
+- [x] **LAB-01** — shared GPU device, buffers, timing, arena slices and
+  reusable pipelines (`src/compute/research_gpu.rs`).
+- [x] **LAB-02** — mixed eight-stage ordered-submission smoke test
+  (`research/wave`).
+- [ ] **LAB-03** — end-to-end dependency-wave integration over captured real
+  layout trees, with final output, cold/incremental cases and per-wave gaps.
 
-Backlog after that, in suggested order (pick by independent-unit count and
-work per unit, and record measured dead ends):
+### Completed algorithm stages
 
-| Algorithm / stage | Taffy seam | Parallel unit and dependency shape |
-|---|---|---|
-| Flex final positioning | `final_layout_pass` | Per line/item after all item sizes known |
-| Grid explicit/implicit sizing and placement | `compute_explicit_grid_size_in_axis`, `place_grid_items` | Mostly sequential occupancy per grid; batch across containers |
-| Grid intrinsic track sizing | `resolve_intrinsic_track_sizes`, `distribute_item_space_to_base_size`, `distribute_item_space_to_growth_limit` | Per item contributions then per-track distribution; child measurement seam |
-| Grid item alignment/positioning | `align_and_position_item` | Per item after track geometry; recursive child layout seam |
-| Block flow / margin collapse / floats | `compute_inner`, `generate_item_list`, `FloatContext` | Sequential per block formatting context; batch across containers |
-| Leaf box model | `compute_leaf_layout` | Per node geometry after style/intrinsics |
-| Out-of-flow placement | `compute_oof_layout` | Per OOF candidate after containing block geometry |
-| Rounding | `round_layout` | Per node, tree-depth dependency waves |
-| Scrollable overflow | `compute_scrollable_overflow_contribution` | Per child subtree after layout |
+- [x] **FLEX-01** — flex base-size resolution (`determine_flex_base_size`).
+- [x] **FLEX-02** — ordinary flex line collection (`collect_flex_lines`).
+- [x] **FLEX-03** — hypothetical cross sizes and baselines
+  (`determine_hypothetical_cross_size`, `calculate_children_base_lines`,
+  `calculate_cross_size`).
+- [x] **FLEX-04** — flexible-length resolution (`resolve_flexible_lengths`).
+- [x] **GRID-01** — maximize tracks (`maximise_tracks`).
+- [x] **GRID-02** — definite-space flexible-track expansion
+  (`expand_flexible_tracks`, `find_size_of_fr`).
+- [x] **GRID-03** — stretch auto tracks (`stretch_auto_tracks`).
+- [x] **GRID-04** — track offset distribution (`align_tracks`).
+
+### Work queue
+
+- [ ] **FLEX-05 — NEXT** — cross-axis free-space distribution, auto margins
+  and cross-axis alignment (`distribute_remaining_free_space`,
+  `resolve_cross_axis_auto_margins`, `align_flex_items_along_cross_axis`,
+  `align_flex_lines_per_align_content`).
+- [ ] **FLEX-06** — line stretch and used cross-size resolution
+  (`handle_align_content_stretch`, `determine_used_cross_size`).
+- [ ] **FLEX-07** — balanced line collection
+  (`collect_balanced_flex_lines`).
+- [ ] **FLEX-08** — flex container main-size and cross-size determination
+  (`determine_container_main_size`, `determine_container_cross_size`).
+- [ ] **FLEX-09** — item generation and available-space preparation
+  (`generate_anonymous_flex_items`, `determine_available_space`,
+  `compute_preliminary`).
+- [ ] **FLEX-10** — final flex item and line layout
+  (`calculate_flex_item`, `calculate_layout_line`, `final_layout_pass`).
+- [ ] **GRID-05** — explicit/implicit grid sizing and track initialization
+  (`compute_explicit_grid_size_in_axis`, `initialize_grid_tracks`,
+  `compute_grid_size_estimate`, `create_implicit_tracks`).
+- [ ] **GRID-06** — grid item auto-placement and occupancy
+  (`place_grid_items` and its definite/indefinite placement branches).
+- [ ] **GRID-07** — intrinsic track initialization and baselines
+  (`initialize_track_sizes`, `resolve_item_baselines`).
+- [ ] **GRID-08** — intrinsic track contributions and distribution
+  (`resolve_intrinsic_track_sizes`, `distribute_item_space_to_base_size`,
+  `distribute_item_space_to_growth_limit`).
+- [ ] **GRID-09** — grid item alignment and final positioning
+  (`align_and_position_item`, `align_item_within_area`).
+- [ ] **GRID-LANES-01** — grid-lanes run selection and dense/sparse placement
+  (`lowest_opening_in_span`, `find_dense_placement`, `collect_item_groups`).
+- [ ] **GRID-LANES-02** — grid-lanes track-area measurement and final item
+  layout (`grid_axis_area`, `spanned_track_size`,
+  `compute_grid_lanes_layout`).
+- [ ] **BLOCK-01** — block intrinsic width and child-content preparation
+  (`determine_content_based_container_width`, `generate_item_list`).
+- [ ] **BLOCK-02** — in-flow block sizing, clear, stretch and final layout
+  (`compute_inner`, `resolve_stretch_height`,
+  `perform_final_layout_on_in_flow_children`).
+- [ ] **FLOAT-01** — floated-box placement and clear thresholds
+  (`FloatContext::place_floated_box`, `FloatContext::cleared_threshold`,
+  `FloatContext::find_content_slot`, `FloatContext::find_bfc_slot`).
+- [ ] **FLOAT-02** — float intrinsic-width accumulation
+  (`FloatIntrinsicWidthCalculator`).
+- [ ] **LEAF-01** — leaf sizing, aspect-ratio and box-model resolution
+  (`compute_leaf_layout`).
+- [ ] **OOF-01** — out-of-flow static position, containing area and final
+  placement (`resolve_static_offset`, `compute_oof_layout`,
+  `compute_oof_layout_for_area`).
+- [ ] **COMMON-01** — layout rounding (`round_layout`).
+- [ ] **COMMON-02** — scrollable overflow contribution/finalization
+  (`compute_scrollable_overflow_contribution`,
+  `finalize_scrollable_overflow`).
 
 The wave lab is not a research subject; do not optimize its transfer wrapper.
 Its job is to confirm combining each new stage with existing stages works and

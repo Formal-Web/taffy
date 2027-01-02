@@ -48,6 +48,7 @@ pub mod grid_maximise {
         type Output = Vec<f32>;
         const NAME: &'static str = "grid-maximise";
         const MODEL_BOUNDS: &'static str = "3 tracks; base {0,2}, limit {0,2,4}, width {1,3,7}; scale 2520";
+        const GPU_REQUIRED: bool = cfg!(feature = "research-grid-maximise-gpu");
         fn generate(size: usize, seed: u64) -> Self::Input {
             let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x517c_c1b7_2722_0a95);
             let tracks = (0..size.max(1))
@@ -69,6 +70,9 @@ pub mod grid_maximise {
         fn run(prepared: &mut Self::Prepared) {
             prepared.batch.solve_research();
         }
+        fn reset(prepared: &mut Self::Prepared) {
+            prepared.batch.reset();
+        }
         fn collect(prepared: &Self::Prepared) -> Vec<Option<Self::Output>> {
             prepared
                 .batch
@@ -78,8 +82,8 @@ pub mod grid_maximise {
                 .map(|(output, &supported)| if supported { Some(output) } else { None })
                 .collect()
         }
-        fn chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>> {
-            taffy::compute::grid_maximise_research::solve_batch_research(inputs)
+        fn collect_dispatch(prepared: &Self::Prepared) -> Vec<Self::Output> {
+            prepared.batch.outputs()
         }
 
         fn input_size(input: &Self::Input) -> usize {
@@ -155,15 +159,15 @@ pub mod grid_maximise {
         fn candidate_calls() -> usize {
             taffy::compute::grid_maximise_research::candidate_calls()
         }
-        fn gpu_solver() -> Option<crate::driver::GpuSolverFn<Self::Input, Self::Output>> {
+        fn gpu_solver() -> crate::driver::GpuSolverResult<Self::Input, Self::Output> {
             #[cfg(feature = "research-grid-maximise-gpu")]
             {
-                let solver = taffy::compute::grid_maximise_research_gpu::GpuGridMaximiseSolver::new().ok()?;
-                Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs)))
+                let solver = taffy::compute::grid_maximise_research_gpu::GpuGridMaximiseSolver::new()?;
+                Ok(Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs))))
             }
             #[cfg(not(feature = "research-grid-maximise-gpu"))]
             {
-                None
+                Ok(None)
             }
         }
     }
@@ -185,6 +189,7 @@ pub mod grid_fr {
         type Output = Vec<f32>;
         const NAME: &'static str = "grid-fr";
         const MODEL_BOUNDS: &'static str = "2 tracks; factor {1,2,3} or fixed; base {0,2}, width {1,3,7}; scale 2520";
+        const GPU_REQUIRED: bool = cfg!(feature = "research-grid-fr-gpu");
         fn generate(size: usize, seed: u64) -> Self::Input {
             let mut rng = Rng(seed.wrapping_mul(0xd1b5_4a32_d192_ed03) ^ 1);
             let tracks = (0..size.max(1))
@@ -206,6 +211,9 @@ pub mod grid_fr {
         fn run(prepared: &mut Self::Prepared) {
             prepared.batch.solve_research();
         }
+        fn reset(prepared: &mut Self::Prepared) {
+            prepared.batch.reset();
+        }
         fn collect(prepared: &Self::Prepared) -> Vec<Option<Self::Output>> {
             prepared
                 .batch
@@ -215,8 +223,8 @@ pub mod grid_fr {
                 .map(|(output, &supported)| if supported { Some(output) } else { None })
                 .collect()
         }
-        fn chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>> {
-            taffy::compute::grid_fr_research::solve_batch_research(inputs)
+        fn collect_dispatch(prepared: &Self::Prepared) -> Vec<Self::Output> {
+            prepared.batch.outputs()
         }
 
         fn input_size(input: &Self::Input) -> usize {
@@ -272,15 +280,15 @@ pub mod grid_fr {
         fn candidate_calls() -> usize {
             taffy::compute::grid_fr_research::candidate_calls()
         }
-        fn gpu_solver() -> Option<crate::driver::GpuSolverFn<Self::Input, Self::Output>> {
+        fn gpu_solver() -> crate::driver::GpuSolverResult<Self::Input, Self::Output> {
             #[cfg(feature = "research-grid-fr-gpu")]
             {
-                let solver = taffy::compute::grid_fr_research_gpu::GpuGridFrSolver::new().ok()?;
-                Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs)))
+                let solver = taffy::compute::grid_fr_research_gpu::GpuGridFrSolver::new()?;
+                Ok(Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs))))
             }
             #[cfg(not(feature = "research-grid-fr-gpu"))]
             {
-                None
+                Ok(None)
             }
         }
     }
@@ -306,6 +314,7 @@ pub mod grid_stretch {
         const NAME: &'static str = "grid-stretch";
         const MODEL_BOUNDS: &'static str =
             "3 tracks; base {0,2}, auto {false,true}, space {1,3}, min {none,1,3}; scale 2520";
+        const GPU_REQUIRED: bool = cfg!(feature = "research-grid-stretch-gpu");
         fn generate(size: usize, seed: u64) -> Self::Input {
             let mut rng = Rng(seed.wrapping_mul(0xa076_1d64_78bd_642f) ^ 2);
             let tracks = (0..size.max(1))
@@ -332,6 +341,9 @@ pub mod grid_stretch {
         fn run(prepared: &mut Self::Prepared) {
             prepared.batch.solve_research();
         }
+        fn reset(prepared: &mut Self::Prepared) {
+            prepared.batch.reset();
+        }
         fn collect(prepared: &Self::Prepared) -> Vec<Option<Self::Output>> {
             prepared
                 .batch
@@ -341,8 +353,8 @@ pub mod grid_stretch {
                 .map(|(output, &supported)| if supported { Some(output) } else { None })
                 .collect()
         }
-        fn chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>> {
-            taffy::compute::grid_stretch_research::solve_batch_research(inputs)
+        fn collect_dispatch(prepared: &Self::Prepared) -> Vec<Self::Output> {
+            prepared.batch.outputs()
         }
 
         fn input_size(input: &Self::Input) -> usize {
@@ -410,15 +422,15 @@ pub mod grid_stretch {
         fn candidate_calls() -> usize {
             taffy::compute::grid_stretch_research::candidate_calls()
         }
-        fn gpu_solver() -> Option<crate::driver::GpuSolverFn<Self::Input, Self::Output>> {
+        fn gpu_solver() -> crate::driver::GpuSolverResult<Self::Input, Self::Output> {
             #[cfg(feature = "research-grid-stretch-gpu")]
             {
-                let solver = taffy::compute::grid_stretch_research_gpu::GpuGridStretchSolver::new().ok()?;
-                Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs)))
+                let solver = taffy::compute::grid_stretch_research_gpu::GpuGridStretchSolver::new()?;
+                Ok(Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs))))
             }
             #[cfg(not(feature = "research-grid-stretch-gpu"))]
             {
-                None
+                Ok(None)
             }
         }
     }
@@ -445,6 +457,7 @@ pub mod grid_align {
         const NAME: &'static str = "grid-align";
         const MODEL_BOUNDS: &'static str =
             "3/5 tracks; collapsed {false,true}, 9 align-content keywords, reversed {false,true}";
+        const GPU_REQUIRED: bool = cfg!(feature = "research-grid-align-gpu");
         fn generate(size: usize, seed: u64) -> Self::Input {
             let mut rng = Rng(seed.wrapping_mul(0xe703_7ed1_a0b4_28db) ^ 3);
             const ALIGNMENTS: [AlignContent; 9] = [
@@ -482,6 +495,9 @@ pub mod grid_align {
         fn run(prepared: &mut Self::Prepared) {
             prepared.batch.solve_research();
         }
+        fn reset(prepared: &mut Self::Prepared) {
+            prepared.batch.reset();
+        }
         fn collect(prepared: &Self::Prepared) -> Vec<Option<Self::Output>> {
             prepared
                 .batch
@@ -491,8 +507,8 @@ pub mod grid_align {
                 .map(|(output, &supported)| if supported { Some(output) } else { None })
                 .collect()
         }
-        fn chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>> {
-            taffy::compute::grid_align_research::solve_batch_research(inputs)
+        fn collect_dispatch(prepared: &Self::Prepared) -> Vec<Self::Output> {
+            prepared.batch.outputs()
         }
 
         fn input_size(input: &Self::Input) -> usize {
@@ -576,15 +592,15 @@ pub mod grid_align {
         fn candidate_calls() -> usize {
             taffy::compute::grid_align_research::candidate_calls()
         }
-        fn gpu_solver() -> Option<crate::driver::GpuSolverFn<Self::Input, Self::Output>> {
+        fn gpu_solver() -> crate::driver::GpuSolverResult<Self::Input, Self::Output> {
             #[cfg(feature = "research-grid-align-gpu")]
             {
-                let solver = taffy::compute::grid_align_research_gpu::GpuGridAlignSolver::new().ok()?;
-                Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs)))
+                let solver = taffy::compute::grid_align_research_gpu::GpuGridAlignSolver::new()?;
+                Ok(Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs))))
             }
             #[cfg(not(feature = "research-grid-align-gpu"))]
             {
-                None
+                Ok(None)
             }
         }
     }
@@ -608,6 +624,7 @@ pub mod flex {
         const NAME: &'static str = "flex";
         const MODEL_BOUNDS: &'static str =
             "3 items; grow {1,2,3}, base {0,2,4}, bounds 4 patterns, width {5,9,13}; scale 2520";
+        const GPU_REQUIRED: bool = cfg!(feature = "research-flex-gpu");
         fn generate(size: usize, seed: u64) -> Self::Input {
             let mut rng = Rng(seed.wrapping_mul(0x8ebc_6af0_9c88_c6e3) ^ 4);
             let items = (0..size.max(1))
@@ -645,6 +662,9 @@ pub mod flex {
         fn run(prepared: &mut Self::Prepared) {
             prepared.batch.solve_research();
         }
+        fn reset(prepared: &mut Self::Prepared) {
+            prepared.batch.reset();
+        }
         fn collect(prepared: &Self::Prepared) -> Vec<Option<Self::Output>> {
             prepared
                 .batch
@@ -654,8 +674,8 @@ pub mod flex {
                 .map(|(output, &supported)| if supported { Some(output) } else { None })
                 .collect()
         }
-        fn chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>> {
-            taffy::compute::flex_research::solve_batch_onepass(inputs)
+        fn collect_dispatch(prepared: &Self::Prepared) -> Vec<Self::Output> {
+            prepared.batch.outputs()
         }
 
         fn input_size(input: &Self::Input) -> usize {
@@ -747,15 +767,15 @@ pub mod flex {
         fn candidate_calls() -> usize {
             taffy::compute::flex_research::candidate_calls()
         }
-        fn gpu_solver() -> Option<crate::driver::GpuSolverFn<Self::Input, Self::Output>> {
+        fn gpu_solver() -> crate::driver::GpuSolverResult<Self::Input, Self::Output> {
             #[cfg(feature = "research-flex-gpu")]
             {
-                let solver = taffy::compute::flex_research_gpu::GpuFlexSolver::new().ok()?;
-                Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs)))
+                let solver = taffy::compute::flex_research_gpu::GpuFlexSolver::new()?;
+                Ok(Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs))))
             }
             #[cfg(not(feature = "research-flex-gpu"))]
             {
-                None
+                Ok(None)
             }
         }
     }
@@ -783,6 +803,7 @@ pub mod flex_base {
         const NAME: &'static str = "flex-base";
         const MODEL_BOUNDS: &'static str =
             "3 items; definite basis, definite min, min/max/padding/margin finite; scale 2520";
+        const GPU_REQUIRED: bool = cfg!(feature = "research-flex-base-gpu");
         fn generate(size: usize, seed: u64) -> Self::Input {
             let mut rng = Rng(seed.wrapping_mul(0x5899_65cc_7537_4cc3) ^ 5);
             let dir = if rng.below(2) == 0 { FlexDirection::Row } else { FlexDirection::Column };
@@ -844,6 +865,9 @@ pub mod flex_base {
         fn run(prepared: &mut Self::Prepared) {
             prepared.batch.solve_research();
         }
+        fn reset(prepared: &mut Self::Prepared) {
+            prepared.batch.reset();
+        }
         fn collect(prepared: &Self::Prepared) -> Vec<Option<Self::Output>> {
             prepared
                 .batch
@@ -853,8 +877,8 @@ pub mod flex_base {
                 .map(|(output, &supported)| if supported { Some(output) } else { None })
                 .collect()
         }
-        fn chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>> {
-            taffy::compute::flex_base_research::solve_batch_research(inputs)
+        fn collect_dispatch(prepared: &Self::Prepared) -> Vec<Self::Output> {
+            prepared.batch.outputs()
         }
 
         fn input_size(input: &Self::Input) -> usize {
@@ -964,15 +988,15 @@ pub mod flex_base {
         fn candidate_calls() -> usize {
             taffy::compute::flex_base_research::candidate_calls()
         }
-        fn gpu_solver() -> Option<crate::driver::GpuSolverFn<Self::Input, Self::Output>> {
+        fn gpu_solver() -> crate::driver::GpuSolverResult<Self::Input, Self::Output> {
             #[cfg(feature = "research-flex-base-gpu")]
             {
-                let solver = taffy::compute::flex_base_research_gpu::GpuFlexBaseSolver::new().ok()?;
-                Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs)))
+                let solver = taffy::compute::flex_base_research_gpu::GpuFlexBaseSolver::new()?;
+                Ok(Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs))))
             }
             #[cfg(not(feature = "research-flex-base-gpu"))]
             {
-                None
+                Ok(None)
             }
         }
     }
@@ -998,6 +1022,7 @@ pub mod flex_lines {
         const NAME: &'static str = "flex-lines";
         const MODEL_BOUNDS: &'static str =
             "2 items; sizes {0,2}, gaps {0,1}, constraints definite/min/max-content, wrap flags";
+        const GPU_REQUIRED: bool = cfg!(feature = "research-flex-lines-gpu");
         fn generate(size: usize, seed: u64) -> Self::Input {
             let mut rng = Rng(seed.wrapping_mul(0x1c8b_f9a3_4d2e_6f71) ^ 6);
             let dir = if rng.below(2) == 0 { FlexDirection::Row } else { FlexDirection::Column };
@@ -1023,6 +1048,9 @@ pub mod flex_lines {
         fn run(prepared: &mut Self::Prepared) {
             prepared.batch.solve_research();
         }
+        fn reset(prepared: &mut Self::Prepared) {
+            prepared.batch.reset();
+        }
         fn collect(prepared: &Self::Prepared) -> Vec<Option<Self::Output>> {
             prepared
                 .batch
@@ -1032,8 +1060,8 @@ pub mod flex_lines {
                 .map(|(output, &supported)| if supported { Some(output) } else { None })
                 .collect()
         }
-        fn chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>> {
-            taffy::compute::flex_lines_research::solve_batch_research(inputs)
+        fn collect_dispatch(prepared: &Self::Prepared) -> Vec<Self::Output> {
+            prepared.batch.outputs()
         }
 
         fn input_size(input: &Self::Input) -> usize {
@@ -1101,15 +1129,15 @@ pub mod flex_lines {
         fn candidate_calls() -> usize {
             taffy::compute::flex_lines_research::candidate_calls()
         }
-        fn gpu_solver() -> Option<crate::driver::GpuSolverFn<Self::Input, Self::Output>> {
+        fn gpu_solver() -> crate::driver::GpuSolverResult<Self::Input, Self::Output> {
             #[cfg(feature = "research-flex-lines-gpu")]
             {
-                let solver = taffy::compute::flex_lines_research_gpu::GpuFlexLinesSolver::new().ok()?;
-                Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs)))
+                let solver = taffy::compute::flex_lines_research_gpu::GpuFlexLinesSolver::new()?;
+                Ok(Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs))))
             }
             #[cfg(not(feature = "research-flex-lines-gpu"))]
             {
-                None
+                Ok(None)
             }
         }
     }
@@ -1137,6 +1165,7 @@ pub mod flex_cross {
         const NAME: &'static str = "flex-cross";
         const MODEL_BOUNDS: &'static str =
             "prepared cross sizes; cross style auto/stretch/length, baselines, wrap/definite flags";
+        const GPU_REQUIRED: bool = cfg!(feature = "research-flex-cross-gpu");
         fn generate(size: usize, seed: u64) -> Self::Input {
             let mut rng = Rng(seed.wrapping_mul(0x9ddf_ea1b_2f3c_4d5e) ^ 7);
             let dir = FlexDirection::Row;
@@ -1192,6 +1221,9 @@ pub mod flex_cross {
         fn run(prepared: &mut Self::Prepared) {
             prepared.batch.solve_research();
         }
+        fn reset(prepared: &mut Self::Prepared) {
+            prepared.batch.reset();
+        }
         fn collect(prepared: &Self::Prepared) -> Vec<Option<Self::Output>> {
             prepared
                 .batch
@@ -1201,8 +1233,8 @@ pub mod flex_cross {
                 .map(|(output, &supported)| if supported { Some(output) } else { None })
                 .collect()
         }
-        fn chunk(inputs: &[Self::Input]) -> Vec<Option<Self::Output>> {
-            taffy::compute::flex_cross_research::solve_batch_research(inputs)
+        fn collect_dispatch(prepared: &Self::Prepared) -> Vec<Self::Output> {
+            prepared.batch.outputs()
         }
 
         fn input_size(input: &Self::Input) -> usize {
@@ -1269,15 +1301,15 @@ pub mod flex_cross {
         fn candidate_calls() -> usize {
             taffy::compute::flex_cross_research::candidate_calls()
         }
-        fn gpu_solver() -> Option<crate::driver::GpuSolverFn<Self::Input, Self::Output>> {
+        fn gpu_solver() -> crate::driver::GpuSolverResult<Self::Input, Self::Output> {
             #[cfg(feature = "research-flex-cross-gpu")]
             {
-                let solver = taffy::compute::flex_cross_research_gpu::GpuFlexCrossSolver::new().ok()?;
-                Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs)))
+                let solver = taffy::compute::flex_cross_research_gpu::GpuFlexCrossSolver::new()?;
+                Ok(Some(Box::new(move |inputs: &[Self::Input]| solver.solve_batch_timed(inputs))))
             }
             #[cfg(not(feature = "research-flex-cross-gpu"))]
             {
-                None
+                Ok(None)
             }
         }
     }

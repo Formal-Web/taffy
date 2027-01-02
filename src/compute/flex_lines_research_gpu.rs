@@ -2,6 +2,7 @@
 //! item hypothetical outer main sizes. Supported containers are flattened into
 //! item and container buffers and solved either one invocation per container
 //! or one workgroup per container.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use crate::compute::flex_lines_research::{FlexLinesContainerInput, FlexLinesOutput, gpu_fields, research_supported};
 use crate::compute::research_gpu::{GpuLab, bind_group_entry, f32s_to_bytes, storage_entry};
@@ -9,7 +10,6 @@ use std::vec::Vec;
 
 const WORKGROUP_SIZE: u32 = 64;
 const MAX_WORKGROUP_ITEMS: usize = 256;
-const PARALLEL_MIN_ITEMS: usize = usize::MAX;
 
 const SERIAL_SHADER: &str = r#"
 @group(0) @binding(0) var<storage, read> items: array<f32>;
@@ -255,9 +255,7 @@ impl GpuFlexLinesSolver {
             let item_count = inputs[index].item_hypothetical_outer_main.len();
             let can_workgroup = item_count <= MAX_WORKGROUP_ITEMS;
             let use_workgroup = match kernel {
-                GpuFlexLinesKernel::Auto => {
-                    can_workgroup && item_count >= PARALLEL_MIN_ITEMS && item_count <= MAX_WORKGROUP_ITEMS
-                }
+                GpuFlexLinesKernel::Auto => false,
                 GpuFlexLinesKernel::SerialPerContainer => false,
                 GpuFlexLinesKernel::WorkgroupPerContainer => can_workgroup,
             };

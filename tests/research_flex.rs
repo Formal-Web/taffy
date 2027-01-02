@@ -109,20 +109,20 @@ fn exhaustive_onepass_matches_stock_over_tla_domain() {
     let mut domain_item_count = 0usize;
     let mut checked = 0usize;
     let mut max_diff = 0.0f32;
-    for factor_a in 0..FACTORS.len() {
-        for factor_b in 0..FACTORS.len() {
-            for factor_c in 0..FACTORS.len() {
-                for base_a in 0..BASES.len() {
-                    for base_b in 0..BASES.len() {
-                        for base_c in 0..BASES.len() {
-                            for bound_a in 0..BOUNDS.len() {
-                                for bound_b in 0..BOUNDS.len() {
-                                    for bound_c in 0..BOUNDS.len() {
+    for &factor_a in &FACTORS {
+        for &factor_b in &FACTORS {
+            for &factor_c in &FACTORS {
+                for &base_a in &BASES {
+                    for &base_b in &BASES {
+                        for &base_c in &BASES {
+                            for &bound_a in &BOUNDS {
+                                for &bound_b in &BOUNDS {
+                                    for &bound_c in &BOUNDS {
                                         domain_item_count += 1;
                                         let specs = [
-                                            (FACTORS[factor_a], BASES[base_a], BOUNDS[bound_a]),
-                                            (FACTORS[factor_b], BASES[base_b], BOUNDS[bound_b]),
-                                            (FACTORS[factor_c], BASES[base_c], BOUNDS[bound_c]),
+                                            (factor_a, base_a, bound_a),
+                                            (factor_b, base_b, bound_b),
+                                            (factor_c, base_c, bound_c),
                                         ];
                                         let items: Vec<_> = specs
                                             .iter()
@@ -134,7 +134,7 @@ fn exhaustive_onepass_matches_stock_over_tla_domain() {
                                             items.iter().map(|item| item.hypothetical_inner_main).sum();
                                         for width in WIDTHS {
                                             let width = width * U;
-                                            if !(min_total < width) {
+                                            if min_total >= width {
                                                 continue;
                                             }
                                             let input = FlexLineInput {
@@ -198,18 +198,18 @@ fn random_f32_differential_on_domain_and_general_inputs() {
             .map(|_| {
                 let basis = rng.range(0.0, 400.0);
                 let lo = rng.range(0.0, 100.0);
-                let hi = Some(lo + rng.range(0.0, 400.0));
+                let hi_value = lo + rng.range(0.0, 400.0);
                 let grow = if rng.below(3) == 0 { rng.range(0.0, 1.0) } else { rng.range(1.0, 4.0) };
                 let shrink = rng.range(0.0, 3.0);
                 let margin = if rng.below(2) == 0 { margin_default } else { 0.0 };
-                let clamped = basis.min(hi.unwrap()).max(lo);
+                let clamped = basis.min(hi_value).max(lo);
                 FlexItemInput {
                     flex_basis: basis,
                     inner_flex_basis: basis,
                     flex_grow: grow,
                     flex_shrink: shrink,
                     min_main: lo,
-                    max_main: hi,
+                    max_main: Some(hi_value),
                     margin_main: margin,
                     hypothetical_inner_main: clamped,
                     hypothetical_outer_main: clamped + margin,

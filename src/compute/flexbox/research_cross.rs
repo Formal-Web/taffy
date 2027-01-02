@@ -4,6 +4,7 @@
 //! (`calculate_cross_size`). The prepared input supplies the child measurement
 //! results that the stock stages request through the layout tree; inputs
 //! outside the finite prepared domain fall back to stock.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use super::{AlgoConstants, FlexItem, FlexLine};
 use crate::compute::common::alignment::child_first_baseline;
@@ -1026,7 +1027,6 @@ pub fn solve_container_research_line_parallel(
             .lines
             .chunks(chunk_size)
             .map(|chunk| {
-                let ctx = ctx;
                 scope.spawn(move || {
                     chunk
                         .iter()
@@ -1194,7 +1194,7 @@ impl PreparedContainer {
                 stock_items.push(flex_item_from_input(item, index, input.dir));
                 styles.push(crate::style::Style::default());
                 measurements.push((item.measured_cross_size, item.baseline_height, item.baseline_first));
-                base_items.push(item.clone());
+                base_items.push(*item);
             }
         }
         let line_counts = input.lines.iter().map(|line| line.items.len()).collect();
@@ -1402,7 +1402,7 @@ fn internal_supported(ctx: &CrossContext, item: &FlexCrossItemInput) -> bool {
         available_space: ctx.available_space,
         has_definite_main_size: ctx.has_definite_main_size,
         has_definite_cross_size: ctx.has_definite_cross_size,
-        lines: vec![FlexCrossLineInput { items: vec![item.clone()] }],
+        lines: vec![FlexCrossLineInput { items: vec![*item] }],
     })
 }
 

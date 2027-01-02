@@ -504,8 +504,7 @@ fn main() {
                 .count()
         })
         .sum();
-    let supported_containers: Vec<_> =
-        capture_taffy_workload(10).into_iter().filter(|container| research_supported(container)).collect();
+    let supported_containers: Vec<_> = capture_taffy_workload(10).into_iter().filter(research_supported).collect();
     println!(
         "captured workload: {} containers, {} items, {} fully-supported containers, {} supported items ({:.1}% item coverage)",
         captured_all.len(),

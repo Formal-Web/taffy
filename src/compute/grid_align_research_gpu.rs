@@ -2,6 +2,7 @@
 //! lists. The host computes the axis-level alignment scalars once per axis;
 //! kernels perform the per-track offset prefix scan, either one invocation per
 //! axis or one 64-lane workgroup per axis.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use crate::compute::grid::grid_align_research::{GridAlignAxisInput, research_supported, scalars_for_gpu};
 use crate::compute::research_gpu::{GpuLab, bind_group_entry, f32s_to_bytes, storage_entry};

@@ -2,6 +2,7 @@
 //! finite track lists. The candidate precomputes the first/rest alignment
 //! offsets once per axis and then performs a single offset/prefix pass; other
 //! inputs fall back to stock.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use super::super::types::GridTrack;
 use super::align_tracks;

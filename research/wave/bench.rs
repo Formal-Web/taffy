@@ -13,6 +13,7 @@
 //!   cargo run --release \
 //!     --features research-flex-base-gpu,research-flex-lines-gpu,research-flex-cross-gpu,research-flex-gpu,research-grid-fr-gpu,research-grid-maximise-gpu,research-grid-stretch-gpu,research-grid-align-gpu \
 //!     --example mixed_wave_bench
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};

@@ -445,7 +445,7 @@ fn main() {
     let captured = capture_taffy_workload();
     let supported_count = captured.iter().filter(|line| research_supported(line)).count();
     let track_count: usize = captured.iter().map(|line| line.tracks.len()).sum();
-    let mut histogram = vec![0usize; 16];
+    let mut histogram = [0usize; 16];
     for line in &captured {
         let index = line.tracks.len().min(15);
         histogram[index] += 1;

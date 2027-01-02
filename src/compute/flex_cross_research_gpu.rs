@@ -2,6 +2,7 @@
 //! prepared item measurements. Lines are flattened into item/line buffers and
 //! solved either one invocation per line or one workgroup per line with
 //! parallel item hypothetical/baseline evaluation and max reductions.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use crate::compute::flex_cross_research::{
     FlexCrossContainerInput, FlexCrossItemOutput, FlexCrossLineOutput, FlexCrossOutput, GpuFlexCrossItemFields,
@@ -396,9 +397,7 @@ impl GpuFlexCrossSolver {
             let count = line.items.len();
             let can_workgroup = count <= MAX_WORKGROUP_ITEMS;
             let use_workgroup = match kernel {
-                GpuFlexCrossKernel::Auto => {
-                    can_workgroup && count >= PARALLEL_MIN_ITEMS && count <= MAX_WORKGROUP_ITEMS
-                }
+                GpuFlexCrossKernel::Auto => (PARALLEL_MIN_ITEMS..=MAX_WORKGROUP_ITEMS).contains(&count),
                 GpuFlexCrossKernel::SerialPerLine => false,
                 GpuFlexCrossKernel::WorkgroupPerLine => can_workgroup,
             };

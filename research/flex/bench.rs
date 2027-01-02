@@ -106,15 +106,15 @@ fn in_domain_line(item_count: usize, rng: &mut Rng) -> FlexLineInput {
         .map(|_| {
             let basis = rng.range(0.0, 200.0);
             let lo = rng.range(0.0, 80.0);
-            let hi = Some(lo + rng.range(0.0, 500.0));
-            let clamped = basis.min(hi.unwrap()).max(lo);
+            let hi_value = lo + rng.range(0.0, 500.0);
+            let clamped = basis.min(hi_value).max(lo);
             FlexItemInput {
                 flex_basis: basis,
                 inner_flex_basis: basis,
                 flex_grow: 1.0 + rng.range(0.0, 3.0),
                 flex_shrink: 1.0,
                 min_main: lo,
-                max_main: hi,
+                max_main: Some(hi_value),
                 margin_main: 0.0,
                 hypothetical_inner_main: clamped,
                 hypothetical_outer_main: clamped,
@@ -448,7 +448,7 @@ fn main() {
     let captured = capture_taffy_workload();
     let supported_count = captured.iter().filter(|line| onepass_supported(line)).count();
     let item_count: usize = captured.iter().map(|line| line.items.len()).sum();
-    let mut histogram = vec![0usize; 12];
+    let mut histogram = [0usize; 12];
     for line in &captured {
         let index = line.items.len().min(11);
         histogram[index] += 1;

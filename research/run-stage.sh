@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Run all checks for one research stage, in order, stopping at the first failure:
-#   1. approved stock patch check
+#   1. protected harness and approved stock patch checks
 #   2. TLA+ model check
-#   3. Taffy test suite with the candidate enabled
-#   4. candidate/stock comparison and baseline call-isolation check
-#   5. Criterion benchmark and result file
+#   3. stock and candidate Taffy suites
+#   4. candidate/stock comparison, fallback and baseline call-isolation checks
+#   5. Criterion benchmark and result file (unless --check-only is passed)
 #
-# Usage: research/run-stage.sh <stage> [--gpu]
+# Usage: research/run-stage.sh <stage> [--gpu] [--check-only]
 # Stages: grid-maximise grid-fr grid-stretch grid-align flex flex-base flex-lines flex-cross
 set -euo pipefail
 
@@ -21,9 +21,15 @@ fi
 stage="$1"
 shift
 gpu=0
-if [[ "${1:-}" == "--gpu" ]]; then
-    gpu=1
-fi
+check_only=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --gpu) gpu=1 ;;
+        --check-only) check_only=1 ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
 
 case "$stage" in
     grid-maximise) feature="research-grid-maximise"; gpu_feature="research-grid-maximise-gpu" ;;
@@ -45,17 +51,27 @@ if [[ $gpu -eq 1 ]]; then
     features="$feature,$gpu_feature"
 fi
 
+echo "== protected harness check: $stage =="
+"$ROOT/research/check-protected.sh"
+
 echo "== approved stock patch check: $stage =="
 "$ROOT/research/check-stock.sh"
 
 echo "== model check: $stage =="
 "$ROOT/research/$stage/verify.sh"
 
-echo "== Taffy suite with candidate switched in: $stage ($features) =="
+echo "== Taffy stock suite: $stage =="
+cargo test --tests
+
+echo "== Taffy candidate suite: $stage ($features) =="
 cargo test --tests --features "$features"
 
 echo "== comparison and baseline call isolation: $stage =="
 cargo run --release --quiet --features "$features" --example layout_discovery_driver -- "$stage" --compare-only
+
+if [[ $check_only -eq 1 ]]; then
+    exit 0
+fi
 
 echo "== benchmark and result: $stage =="
 cargo run --release --quiet --features "$features" --example layout_discovery_driver -- "$stage" --benchmark

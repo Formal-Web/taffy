@@ -3,6 +3,7 @@
 //! space is indefinite). The public input/output types let tests and
 //! benchmarks run the stock stage and candidate solvers on identical inputs
 //! back to back. Axes outside the supported domain fall back to stock.
+#![allow(clippy::missing_docs_in_private_items)]
 
 use super::super::types::GridTrack;
 use super::stretch_auto_tracks;
